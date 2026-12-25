@@ -1,6 +1,6 @@
 # Castle
 
-An AssemblyScript compiler in Zig: AssemblyScript in, WebAssembly out, with [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime) to run it. It needs neither Node nor asc, and does what asc 0.28.21 does. Beside the library there is `castle`: AssemblyScript at a prompt, a compiler for files, and a language server for editors.
+An AssemblyScript compiler in Zig: AssemblyScript in, WebAssembly out, with [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime) to run it. It needs neither Node nor asc, and does what asc 0.28.21 does. What it adds, for programs that ask for it, is called GravenScript for now (Mnemopyx, 2026-12-25): [below](#gravenscript). Beside the library there is `castle`: AssemblyScript at a prompt, a compiler for files, and a language server for editors.
 
 It began in [Graven](https://github.com/Mnemopyx/graven) (Mnemopyx, 2026-12-22), which compiles its sheets' formulas and its extensions with it, and has had a repository of its own since 2026-12-25. Design: https://claude.ai/artifact/MS5YoSxon1JS72eZUNxmtL.
 
@@ -35,6 +35,9 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `prompt.zig` | the same run by WAMR (in `castle_wamr`) |
 | `run.zig`, `env.zig` | a whole program run once, and what asc's library asks of its host (in `castle_wamr`) |
 | `analysis.zig` | what a source says about itself, for editors: its problems, what each name is, where it is used, what could be written |
+| `dispatch.zig` | several versions of a function or an operator, and which one a call means: [below](#versions-of-a-function) |
+| `units.zig` | units of numbers, `f64<mm>`: [below](#units) |
+| `crossing.zig`, `calls.zig` | the units of a module's functions, written into it, and calls with them (in `castle_wamr`) |
 | `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@gom` compiled, what `"gom4z"` gives, and the host's half (in `castle_wamr`): [below](#gom-classes) |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |
@@ -139,16 +142,62 @@ Each open file is a program of its own with what it imports, as they are in the 
 
 The compiler does the work: `Program.study` makes it write down what each name stands for and go on past problems, into what the module does not use. asc's library stays parsed from one time to the next (`Shelf`): a small file takes about 1 ms, 22 without (2026-12-25, release build). `zig build damage` damages programs at random and asks about each: 11,000, made from asc's tests, without a crash.
 
-## `@gom` classes
+## GravenScript
 
-Castle's own, and only for a program that imports from `"gom4z"`: any other means what it means to asc, and has nothing of this in its module. (Mnemopyx, 2026-12-22 and 2026-12-25; design: https://claude.ai/artifact/SB74SXMKEJoh5jbqkF9w6R.)
+What Castle adds to AssemblyScript. The name is for now. All of it is asked for, by a mark that asc refuses or by importing from `"gom4z"`: a program that does neither means what it means to asc, and has nothing of this in its module. (Mnemopyx, 2026-12-22 and 2026-12-25; design: https://claude.ai/artifact/SB74SXMKEJoh5jbqkF9w6R.)
+
+### Versions of a function
 
 ```ts
-import { $prop, $state, $derived, Length, Area, mm } from "gom4z";
+@multi function distance(a: Point, b: Point): f64 { … }
+@multi function distance(a: Point, b: Line): f64 { … }
+@operator("*") function scale(k: f64, v: Vec): Vec { … }
+```
+
+- **A call means one version**, picked while compiling by the types of all its arguments: the one that fits closest. One is closer than another where none of its parameters fits worse and one fits better; a type written out is closer than a type parameter. Neither their order nor what they give matters. Where two suit equally well, or none does, the call is not compiled, and is told which there are.
+- **Every version is marked `@multi`.** A name declared twice without it is the mistake it is to asc.
+- **Operators** may be functions outside classes, also with a number on the left. They are looked for in the files of the classes and units they are for, in `"gom4z"`, and in the file that uses them.
+- **Declared types decide.** Where a closer version is for a class that the object may be when the program runs, the call is not compiled either: `x as Point` says which is meant.
+- **Several exported** are named with what they take: `distance(Point,Line)`.
+- **At the prompt** a version adds to those before it, or takes the place of one that takes the same. In an editor, a call leads to the version it means.
+
+### Units
+
+```ts
+import { mm, inch, s, Mul, Div, convert } from "gom4z";
+
+const w = 60 * mm;                                    // f64<mm>; mm(60) is the same
+const h: f64<inch> = 2 * inch;
+const area = w * convert<mm>(h);                      // f64<Mul<mm, mm>>
+const plain = w as f64;                               // 60
+function twice<U>(x: f64<U>): f64<U> { return x + x; }  // in any unit
+@unit const hand = 4 * inch;                          // one of your own
+```
+
+- **A unit is part of a number's type** and gone once compiled: `60 * mm` is 60. Any type of number may have one.
+- **Nothing is converted by itself.** `w + h` is not compiled, nor is `w + 5`; `convert<mm>(h)` converts, `w as f64` takes the unit away, and `5 as f64<mm>` gives one. A `0` written alone goes with any unit.
+- **What `+`, `*` and the others give** is said by versions of them in `gom4z.ts`. `Mul` and `Div` are compared by what they come to: an area by a length is a length.
+- `Length`, `Area`, `Volume` and `Angle` are names for `f64<mm>`, `f64<Mul<mm, mm>>`, … and `f64<deg>`. `hasUnit`, `sameKind`, `scaleOf` and `symbolOf` tell a function with type parameters what it was given.
+
+**Between a program and its host** (`castle_wamr`) a number crosses without its unit, which the module says once: a custom section, `castle.types`, has a line for each imported or exported function with units (`crossing.zig` has the form). `Running` reads it:
+
+```zig
+const area = try running.function("area", &.{});       // found by name: checked at each call
+const q = try area.call(&.{ .of(60, units.mm), .of(1.5, units.inch) }, .convert);  // or .exact
+const known = try running.typed(fn (Mm, Mm) Mm2, "area"); // Mm = gom4z.units.Number(f64, "mm"): checked here
+const x = try known.call(.{ Mm.of(60), Mm.of(40) });
+```
+
+`Running.startWith` takes what the host's own functions give, and does not run a program that takes them to be in another unit.
+
+### `@gom` classes
+
+```ts
+import { $prop, $derived, Length, Area, mm } from "gom4z";
 
 @gom export class Plate {
-  width: Length = $prop(mm(60), mm(10), mm(200));   // a parameter, and its limits
-  height: Length = $prop(mm(20));
+  width: Length = $prop(60 * mm, 10 * mm, 200 * mm);   // a parameter, and its limits
+  height: Length = $prop(20 * mm);
   holes: i32 = $prop(4, 1, 12);
   pitch: Length = $derived(this.width / this.holes);
   area: Area = $derived(this.width * this.height);
@@ -161,16 +210,16 @@ Plate
   width   3.5 in  (10 mm to 200 mm)
   height  20 mm
   holes   6  (1 to 12)
-  pitch   0.583333 in
-  area    2.75591 in²
+  pitch   14.8167 mm
+  area    1778 mm²
 ```
 
 - **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@gom` is marked too, and does not declare a field again.
 - **`$state(value)`** is what others follow. **`$prop(value, min, max)`** is state meant to be set from outside; its limits are the class's, the same for every object. **`$derived(expression)`** is worked out when it is read and something it read has changed, and is itself read-only. It cannot write state: told when compiling where it does so itself, when running where a function it calls does. A field with none of them is a plain one, which nothing follows.
-- **Numbers with units** are `Length`, `Area`, `Volume` and `Angle`, made by `mm`, `cm`, `m`, `um`, `inch`, `ft`, `pt`, `deg` and `rad`. A number alone is none of them (`width = 5` is not compiled), nor is a length an angle. `*` and `/` give what they should: length by length an area, length over length a number. `x.in(mm)` is the number in a unit, `x.value` the one in its own.
+- **A value set from outside** keeps the unit it was given, and the program reads it in the field's: `width=3.5in` is 88.9 to it. One of another kind is refused.
 - **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_wamr`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.
 
-Not there: effects, `60 mm` for `mm(60)`, `"gom4z"` at the prompt, and letting go of an object before the program ends.
+Not there: effects, `60 mm` for `60 * mm`, `"gom4z"` at the prompt, and letting go of an object before the program ends.
 
 ## The same as asc, mistakes included
 

@@ -11,7 +11,9 @@ const lsp = @import("lsp.zig");
 const run = @import("run.zig");
 
 const help =
-    \\castle: AssemblyScript at a prompt, or compiled to Wasm.
+    \\castle: AssemblyScript at a prompt, or compiled to Wasm; and what Castle
+    \\adds to it, GravenScript for now: versions of functions (@multi), numbers
+    \\with units and classes marked @gom (from "gom4z", in files).
     \\
     \\  castle            asks for statements, each run as soon as it is complete
     \\  castle < file.ts  runs a file's statements one by one

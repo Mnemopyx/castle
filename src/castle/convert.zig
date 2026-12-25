@@ -22,6 +22,8 @@ const flows = @import("flow.zig");
 const builtins = @import("builtins.zig");
 const objects = @import("objects.zig");
 const gom = @import("gom.zig");
+const dispatch = @import("dispatch.zig");
+const crossing = @import("crossing.zig");
 const resolve = @import("resolve.zig");
 const Target = resolve.Target;
 const Operator = @import("class.zig").Operator;
@@ -130,6 +132,7 @@ pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Con
             .table = c.table,
             .pages = if (segments == 0) 0 else @intCast(std.mem.alignForward(u64, end, 0x10000) >> 16),
             .data = c.data.items,
+            .units = try c.crossing.text(a),
         },
         .notes = c.notes,
         .gom = described,
@@ -181,6 +184,7 @@ pub const Converter = struct {
     table: []const ir.Callee = &.{},
     made: objects.Made = .{},
     gom: gom.Made = .{},
+    crossing: crossing.Made = .{},
     /// How many arguments a function was called with, where it has some
     /// that may be left out: a global.
     arguments: ?u32 = null,
@@ -264,11 +268,29 @@ pub const Converter = struct {
         c.file = f;
         c.flow = &f.flow;
         c.body = &body;
+        try c.operatorsOf(f);
         for (f.tree.?.root.data.file.statements) |s| try c.topLevel(s);
         c.file, c.flow, c.body = outer;
         if (body.items.len == 0) return;
         try c.addCode(&.{}, f.target.locals.items, body.items);
         try c.body.append(c.a, try c.m.call(.{ .func = @intCast(c.functions.items.len - 1) }, &.{}));
+    }
+
+    /// One that is only for numbers would never be asked: theirs are the
+    /// language's.
+    fn operatorsOf(c: *Converter, f: *File) Error!void {
+        for (f.operators.items) |o| {
+            if (o.e.what.function.generic()) continue;
+            const g = try c.p.resolver.function(o.e, null, .empty, true) orelse continue;
+            for (g.signature.params) |t| {
+                if (t.isReference() or t.unit() != null) break;
+            } else if (c.p.gom != null or o.e.decorators.contains(.multi)) {
+                c.report(.operator_of_numbers, o.e.signatureRange(), &.{o.e.name});
+            } else for (o.e.decorator_nodes) |d| {
+                // What asc says of any.
+                if (program.Decorator.of(d.data.decorator.name) == .operator) c.report(.decorator_is_not_valid_here, d.range, &.{"@operator"});
+            }
+        }
     }
 
     pub fn compileWaiting(c: *Converter) Error!void {
@@ -364,11 +386,12 @@ pub const Converter = struct {
             if (e.file != f or e.node == null) continue;
             const r = &c.p.resolver;
             switch (e.what) {
-                .function => |*x| if (!x.generic() and !e.decorators.contains(.builtin)) {
-                    const class = e.class();
-                    const given: Given = if (class) |k| try k.given.clone(c.a) else .empty;
-                    if (try r.function(e, null, given, true)) |g| _ = try c.function(g);
-                    try c.unusedIn(&e.members, f);
+                .function, .multi => for (try dispatch.versionsOf(c.a, e)) |v| {
+                    const x = &v.e.what.function;
+                    if (v.age > 0 or v.e.file != f or x.generic() or v.e.decorators.contains(.builtin)) continue;
+                    const given: Given = if (v.e.class()) |k| try k.given.clone(c.a) else .empty;
+                    if (try r.function(v.e, null, given, true)) |g| _ = try c.function(g);
+                    try c.unusedIn(&v.e.members, f);
                 },
                 .global => _ = try c.global(e),
                 .@"enum" => try c.enumeration(e),
@@ -397,10 +420,37 @@ pub const Converter = struct {
     }
 
     pub fn exportOne(c: *Converter, name: []const u8, e: *Element) Error!void {
+        return c.exportAs(name, e, null);
+    }
+
+    /// `version`: as one of those of the function of this name.
+    fn exportAs(c: *Converter, name: []const u8, e: *Element, version: ?[]const u8) Error!void {
         const outer = c.file;
         defer c.file = outer;
         c.file = e.file;
         switch (e.what) {
+            .multi => {
+                // Each by its name, where there is only one, or with what
+                // it takes: a host's names are one each.
+                const all = try dispatch.versionsOf(c.a, e);
+                for (all) |v| {
+                    if (v.age > 0 or v.e.what.function.generic()) continue;
+                    if (all.len == 1) {
+                        try c.exportOne(name, v.e);
+                        continue;
+                    }
+                    const g = try c.p.resolver.function(v.e, null, .empty, true) orelse continue;
+                    var out: std.ArrayList(u8) = .empty;
+                    try out.appendSlice(c.a, name);
+                    try out.append(c.a, '(');
+                    for (g.signature.params, 0..) |t, i| {
+                        if (i > 0) try out.append(c.a, ',');
+                        try out.appendSlice(c.a, t.text());
+                    }
+                    try out.append(c.a, ')');
+                    try c.exportAs(out.items, v.e, name);
+                }
+            },
             .function => |*f| {
                 if (f.generic() or e.decorators.contains(.builtin)) return;
                 const g = try c.p.resolver.function(e, null, .empty, true) orelse return;
@@ -413,9 +463,11 @@ pub const Converter = struct {
                 // As with asc, one marked `@lazy` is not there yet.
                 if (!try c.function(to) or to.state != .compiled or c.exports.contains(name)) return;
                 try c.exports.put(c.a, name, if (to.imported) .{ .host = to.index.? } else .{ .func = to.index.? });
+                try c.crossing.exported(c.p, name, s, version);
             },
             .global => |*g| {
                 if (!try c.global(e) or c.exports.contains(name)) return;
+                if (g.unit) return;
                 if (g.value != null) {
                     _ = try c.not(e.node.?, "Exports of what is marked '@inline'");
                 } else try c.exports.put(c.a, name, .{ .global = g.index });
@@ -455,6 +507,14 @@ pub const Converter = struct {
         g.pending = true;
         defer g.pending = false;
         const at = e.node.?;
+        if (g.unit) {
+            // One of it, whatever it is worth.
+            const t = try c.p.resolver.globalType(e, true) orelse return false;
+            try c.note(at, .{ .type = t, .refers = .{ .declared = at } });
+            g.value = .{ .f64 = 1 };
+            g.state = .done;
+            return true;
+        }
         var x: ?*const Expr = null;
         if (g.type != null) {
             // Found out before.
@@ -595,7 +655,7 @@ pub const Converter = struct {
     /// its declaration must have been passed.
     fn ready(c: *Converter, e: *Element, at: *const Node) Error!bool {
         const g = &e.what.global;
-        const now = g.ambient or e.decorators.contains(.lazy) or e.decorators.contains(.builtin);
+        const now = g.ambient or g.unit or e.decorators.contains(.lazy) or e.decorators.contains(.builtin);
         if (g.state == .new and now) return c.global(e);
         if (g.state == .failed and !g.pending) return false;
         if (g.state != .done) {
@@ -779,7 +839,9 @@ pub const Converter = struct {
             const outer_file = c.file;
             defer c.file = outer_file;
             c.file = e.file;
-            try c.imports.append(c.a, .{ .from = try c.importName(e), .params = try c.paramsOf(f), .result = valOf(result) });
+            const from = try c.importName(e);
+            try c.imports.append(c.a, .{ .from = from, .params = try c.paramsOf(f), .result = valOf(result) });
+            try c.crossing.import(c.p, from.module, from.name, f.signature);
             return true;
         }
         if (f.node.body == null) {
@@ -1106,7 +1168,7 @@ pub const Converter = struct {
 
     /// A constant with nothing above its small type.
     pub fn narrowed(x: Expr, t: Type) Expr {
-        return switch (t) {
+        return switch (t.plain()) {
             .bool => .{ .i32 = @intFromBool(x.i32 != 0) },
             .i8 => .{ .i32 = @as(i8, @truncate(x.i32)) },
             .i16 => .{ .i32 = @as(i16, @truncate(x.i32)) },
@@ -1369,8 +1431,10 @@ pub const Converter = struct {
 
     // Expressions
 
-    pub fn expression(c: *Converter, whole: *const Node, want: Type, given: How) E {
+    pub fn expression(c: *Converter, whole: *const Node, wanted: Type, given: How) E {
         var how = given;
+        // A number written has no unit but what it is given.
+        const want = wanted.plain();
         if (want == .void) how.drop = true;
         var node = whole;
         while (node.data == .parenthesized) node = node.data.parenthesized.expression;
@@ -1433,8 +1497,10 @@ pub const Converter = struct {
             else => try c.not(node, "This expression"),
         };
         try c.noteType(node);
+        // A number's methods are the same with a unit.
+        if (how.this) c.type = c.type.plain();
         // One never null goes where one that may be is wanted.
-        if (c.type != want.nonNull() and (how.implicit or how.explicit)) x = try c.converted(x, c.type, want, how.explicit, node);
+        if (c.type != wanted.nonNull() and (how.implicit or how.explicit)) x = try c.converted(x, c.type, wanted, how.explicit, node);
         return if (how.wrap) c.wrapped(x, c.type) else x;
     }
 
@@ -1444,8 +1510,31 @@ pub const Converter = struct {
     }
 
     /// What is of type `from` as of type `to`.
-    pub fn converted(c: *Converter, x: *const Expr, from: Type, to: Type, explicit: bool, node: *const Node) E {
+    pub fn converted(c: *Converter, x: *const Expr, from_: Type, to_: Type, explicit: bool, node: *const Node) E {
         const m = c.m;
+        if (!from_.sameUnit(to_)) {
+            // Nothing changes a unit. One is taken away, or given, where it
+            // says so; asc's own functions know of none.
+            const fits = if (to_.isReference() or from_.isReference() or to_ == .void or from_ == .void)
+                true
+            else if (to_.unit() == null)
+                explicit or (c.file.library and c.file != c.p.gom)
+            else
+                from_.unit() == null and (explicit or dispatch.isZero(node));
+            const x_ = try c.converted(x, from_.plain(), to_.plain(), explicit, node);
+            if (!fits) c.report(
+                if (from_.unit() != null and to_.unit() != null) .type_is_not_assignable_to_type else .conversion_from_type_to_requires_an_explicit_cast,
+                node.range,
+                &.{ from_.text(), to_.text() },
+            );
+            if (to_ != .void) c.type = to_;
+            return x_;
+        }
+        const from = from_.plain();
+        const to = to_.plain();
+        defer if (c.type == to) {
+            c.type = to_;
+        };
         if (from == .void) {
             if (to == .void) return x;
             c.type = to;
@@ -1512,7 +1601,7 @@ pub const Converter = struct {
     /// `x` without what may be above its small type.
     pub fn wrapped(c: *Converter, x: *const Expr, t: Type) E {
         if (!c.canOverflow(x, t)) return x;
-        return switch (t) {
+        return switch (t.plain()) {
             .bool => c.m.bin(.i32_ne, x, try c.m.int(0)),
             .i8 => c.m.un(.i32_extend8_s, x),
             .i16 => c.m.un(.i32_extend16_s, x),
@@ -1524,7 +1613,7 @@ pub const Converter = struct {
     pub fn truth(c: *Converter, x: *const Expr, t: Type, node: *const Node) E {
         const m = c.m;
         return switch (t.val()) {
-            .i32 => switch (t) {
+            .i32 => switch (t.plain()) {
                 .void => none: {
                     c.report(.an_expression_of_type_cannot_be_tested_for_truthiness, node.range, &.{"void"});
                     break :none m.int(0);
@@ -1633,7 +1722,7 @@ pub const Converter = struct {
                     if (!v.compiled) return c.fail(.a_member_initializer_in_a_enum_declaration_cannot_reference_members_declared_after_it_including_members_defined_in_other_enums, node.range, &.{});
                     return c.enumValue(v);
                 },
-                .function => return c.functionValue(e, node, c.flow.source.given),
+                .function, .multi => return c.functionValue(e, node, c.flow.source.given, want),
                 .other => |what| return c.not(node, what),
                 else => {},
             },
@@ -1667,7 +1756,9 @@ pub const Converter = struct {
     }
 
     /// A function used as a value: the address of its object.
-    fn functionValue(c: *Converter, e: *Element, node: *const Node, given: *const Given) E {
+    fn functionValue(c: *Converter, on: *Element, node: *const Node, given: *const Given, want: Type) E {
+        const e = if (on.what == .multi) (try dispatch.wanted(&c.p.resolver, on, want) orelse
+            return c.fail(.expression_does_not_compile_to_a_value_at_runtime, node.range, &.{})).element else on;
         if (e.what.function.generic()) {
             c.report(.type_argument_expected, node.range, &.{});
             return c.fail(.expression_does_not_compile_to_a_value_at_runtime, node.range, &.{});
@@ -1694,7 +1785,7 @@ pub const Converter = struct {
                     return c.enumValue(v);
                 },
                 .property => return c.read(try r.property(e, true) orelse return c.trap(), this, node),
-                .function => return c.functionValue(e, node, &.empty),
+                .function, .multi => return c.functionValue(e, node, &.empty, want),
                 .other => |what| return c.not(node, what),
                 else => {},
             },
@@ -1936,7 +2027,32 @@ pub const Converter = struct {
         return c.compute(if (op == .@"==" or op == .@"===") .eq else .ne, l.x, r.x, t);
     }
 
+    /// The version of an operator that is for these, called; null: asc's
+    /// own rules hold.
+    fn versioned(c: *Converter, node: *const Node, op: Operator, sides: []const *const Node, want: Type) Error!?*const Expr {
+        return switch (try dispatch.operator(&c.p.resolver, node, op, sides, c.flow, true)) {
+            .none => null,
+            .failed => try c.failed(want),
+            .function => |f| try c.applied(f, node, sides),
+        };
+    }
+
+    fn failed(c: *Converter, want: Type) E {
+        c.type = want;
+        return c.trap();
+    }
+
+    fn applied(c: *Converter, f: *Function, node: *const Node, sides: []const *const Node) E {
+        f.asked = .{ .file = c.file, .node = node };
+        const s = f.signature;
+        const n: usize = @intFromBool(s.this != null);
+        const args = try c.a.alloc(*const Expr, sides.len);
+        for (sides, args, 0..) |x, *y, i| y.* = try c.expression(x, if (i < n) s.this.? else s.params[i - n], implicitly);
+        return c.callOf(f, args, node, false);
+    }
+
     fn compare(c: *Converter, node: *const Node, op: Kind, left: *const Node, right: *const Node, want: Type) E {
+        if (try c.versioned(node, Operator.binary(op).?, &.{ left, right }, want)) |x| return x;
         var l = try c.operand(left, want, .{});
         if (try c.p.resolver.overload(l.type, Operator.binary(op).?)) |f| return c.overloaded(f, l, right, node);
         var r = try c.operand(right, l.type, .{});
@@ -1997,6 +2113,7 @@ pub const Converter = struct {
         const what: Compute, const compound: bool = switch (op) {
             .@"<", .@">", .@"<=", .@">=" => return c.compare(node, op, left, right, want),
             .@"==", .@"===", .@"!=", .@"!==" => {
+                if (try c.versioned(node, Operator.binary(op).?, &.{ left, right }, want)) |x| return x;
                 const l = try c.operand(left, want, .{});
                 const r = try c.operand(right, l.type, .{});
                 return c.equal(node, op, l, r, want);
@@ -2040,11 +2157,10 @@ pub const Converter = struct {
             else => false,
         };
         const shifts = what == .shl or what == .shr or what == .shr_u;
+        if (try c.versioned(node, Operator.binary(op).?, &.{ left, right }, want)) |x|
+            return if (compound and x.* != .@"unreachable") c.compounded(node, left, right, x, want) else x;
         var l = try c.operand(left, if (bits) want.integer() else want, .{});
-        const t = if (try gom.product(c, node, op, l.x, l.type, right)) |x| t: {
-            l.x = x;
-            break :t c.type;
-        } else if (try c.p.resolver.overload(l.type, Operator.binary(op).?)) |f| t: {
+        const t = if (try c.p.resolver.overload(l.type, Operator.binary(op).?)) |f| t: {
             l.x = try c.overloaded(f, l, right, node);
             break :t c.type;
         } else if (compound or shifts) t: {
@@ -2062,11 +2178,16 @@ pub const Converter = struct {
             break :t c.type;
         };
         c.type = t;
-        if (!compound) return l.x;
+        return if (compound) c.compounded(node, left, right, l.x, want) else l.x;
+    }
+
+    /// `x`, which `op=` made of the two, put where the left is.
+    fn compounded(c: *Converter, node: *const Node, left: *const Node, right: *const Node, x: *const Expr, want: Type) E {
+        const t = c.type;
         const to = try c.place(left) orelse return c.trap();
         const known = try c.p.resolver.typeOfTarget(to.on) orelse .void;
         if (!t.strictlyAssignable(known)) return c.fail(.type_is_not_assignable_to_type, node.range, &.{ t.text(), known.text() });
-        return c.assign(to, l.x, t, right, want != .void);
+        return c.assign(to, x, t, right, want != .void);
     }
 
     /// `compute`, or a call where Wasm has nothing for it.
@@ -2200,6 +2321,13 @@ pub const Converter = struct {
         const m = c.m;
         const name = @tagName(op);
         if (op == .@"-" and (on.data == .integer or on.data == .float)) return c.number(on, want, true);
+        const own: dispatch.Picked = if (Operator.prefix(op)) |o| try dispatch.operator(&c.p.resolver, node, o, &.{on}, c.flow, true) else .none;
+        const compound = op == .@"++" or op == .@"--";
+        switch (own) {
+            .none => {},
+            .failed => return c.failed(want),
+            .function => |f| if (!compound) return c.applied(f, node, &.{on}),
+        }
         const x = switch (op) {
             .@"+", .@"-", .@"!", .@"++", .@"--" => try c.expression(on, want.exceptVoid(), .{}),
             .@"~" => try c.expression(on, if (want == .void) .i32 else if (want.isFloat()) .i64 else want, .{}),
@@ -2207,8 +2335,7 @@ pub const Converter = struct {
             else => return c.not(node, if (op == .@"...") "Spread operator" else "This operator"),
         };
         const t = c.type;
-        const overload = try c.p.resolver.overload(t, Operator.prefix(op).?);
-        const compound = op == .@"++" or op == .@"--";
+        const overload = if (own == .function) own.function else try c.p.resolver.overload(t, Operator.prefix(op).?);
         if (overload) |f| if (!compound) return c.callOf(f, &.{x}, node, false);
         if (op == .@"!") {
             const y = try c.truth(x, t, on);
@@ -2245,10 +2372,12 @@ pub const Converter = struct {
     /// `x++`: what it was, where that is wanted.
     fn postfix(c: *Converter, node: *const Node, op: Kind, on: *const Node, want: Type) E {
         const m = c.m;
+        const own = try dispatch.operator(&c.p.resolver, node, Operator.postfix(op).?, &.{on}, c.flow, true);
+        if (own == .failed) return c.failed(want);
         const x = try c.expression(on, want.exceptVoid(), .{});
         const t = c.type;
         const keep = want != .void;
-        const overload = try c.p.resolver.overload(t, Operator.postfix(op).?);
+        const overload = if (own == .function) own.function else try c.p.resolver.overload(t, Operator.postfix(op).?);
         if (overload) |f| if (!f.element.flags.instance) return c.callOf(f, &.{x}, node, false);
         const was = if (keep) try c.flow.temp(t) else 0;
         const from = if (keep) try c.tee(was, x) else x;
@@ -2278,7 +2407,16 @@ pub const Converter = struct {
         try c.noteTarget(name, on);
         const f = switch (on) {
             .element => |e| switch (e.what) {
+                .global => |g| if (g.unit and s.arguments.len == 1) {
+                    // So many of it.
+                    const x = try c.expression(s.arguments[0], .f64, implicitly);
+                    if (!try c.global(e)) return c.trap();
+                    c.type = e.what.global.type.?;
+                    return x;
+                } else null,
+                .multi => try dispatch.call(r, node, e, c.flow, true) orelse return c.trap(),
                 .function => f: {
+                    if (try dispatch.unitMath(r, node, e, c.flow)) |f| break :f f;
                     if (e.decorators.contains(.builtin)) return builtins.call(c, e, this, node, want);
                     break :f try r.inferCall(node, e, c.flow, true) orelse return c.trap();
                 },
@@ -2292,7 +2430,13 @@ pub const Converter = struct {
             if (c.type.signature()) |to| return c.callIndirect(to, x, s.arguments, node, null, want == .void);
             return c.fail(.cannot_invoke_an_expression_whose_type_lacks_a_call_signature, node.range, &.{c.type.text()});
         };
+        if (on == .element and on.element.what == .multi) {
+            // That one of its versions.
+            try c.noteTarget(name, .{ .function = f });
+            if (c.p.study) |s_| if (!c.file.library) try s_.refers.put(c.a, if (name.data == .property_access) name.data.property_access.property else name, .{ .function = f });
+        }
         if (c.notes.getPtr(name)) |known| known.type = f.signature.result;
+        if (c.p.extended) f.asked = .{ .file = c.file, .node = node };
         const on_ = if (f.element.flags.instance) try c.expression(this.?, f.signature.this.?, .{ .implicit = true, .this = true }) else null;
         return c.callWith(f, s.arguments, node, on_, drop);
     }

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const c = @import("wamr");
 const gom4z = @import("gom4z");
 const castle = @import("castle");
+const calls = @import("calls.zig");
 const model = gom4z.model;
 const react = gom4z.react;
 const units = gom4z.units;
@@ -64,7 +65,6 @@ pub const Gom = struct {
     deriving: ?*Deriving = null,
     /// The next value written is a limit of this field's.
     limit: ?struct { field: u32, max: bool } = null,
-    unit: units.Unit = .one,
 
     pub const Class = struct {
         name: []const u8,
@@ -74,9 +74,18 @@ pub const Gom = struct {
         made: bool,
         fields: []const u32,
     };
+    /// `Description.Holds`, its units gom4z's.
+    pub const Holds = union(enum) {
+        number: Description.Number,
+        /// The program's numbers are in this; what it was set to from
+        /// outside is kept as it was.
+        quantity: units.Unit,
+        ref: u32,
+        object,
+    };
     pub const Field = struct {
         name: []const u8,
-        holds: Description.Holds,
+        holds: Holds,
         role: Description.Role,
         type: TypeId,
         gom: *Gom,
@@ -139,19 +148,16 @@ pub const Gom = struct {
             for (k.fields, numbers) |f, *number| {
                 number.* = f.number;
                 const x = &g.fields[f.number];
-                const holds: Description.Holds = switch (f.type) {
-                    .quantity => |q| .{ .quantity = try a.dupe(u8, q) },
-                    else => |t| t,
-                };
-                x.* = .{ .name = try a.dupe(u8, f.name), .holds = holds, .role = f.role, .number = f.number, .gom = g, .type = switch (holds) {
+                x.* = .{ .name = try a.dupe(u8, f.name), .holds = switch (f.type) {
+                    .quantity => |q| .{ .quantity = try unitOf(a, q) },
+                    inline else => |t, tag| @unionInit(Holds, @tagName(tag), t),
+                }, .role = f.role, .number = f.number, .gom = g, .type = switch (f.type) {
                     .ref => reference,
                     .object => try r.valueType(al, u32),
                     .number => |t| switch (t) {
                         inline else => |u| try r.valueType(al, Zig(u)),
                     },
-                    .quantity => |q| switch (measure(q)) {
-                        inline else => |m| try r.valueType(al, Measured(m)),
-                    },
+                    .quantity => try r.valueType(al, Quantity),
                 } };
                 if (f.role == .derived) {
                     try derived.append(a, .{ .name = x.name, .type = x.type, .call = .{ .ctx = x, .run = derive } });
@@ -161,10 +167,8 @@ pub const Gom = struct {
                 size = info.alignment.forward(size);
                 try fields.append(a, .{ .name = x.name, .type = x.type, .offset = @intCast(size) });
                 size += info.size;
-                if (f.role != .plain) try state.append(a, .{ .name = x.name, .param = if (f.role == .prop) .{ .at_most = switch (holds) {
-                    .quantity => |q| switch (measure(q)) {
-                        inline else => |m| react.atMost(Measured(m)),
-                    },
+                if (f.role != .plain) try state.append(a, .{ .name = x.name, .param = if (f.role == .prop) .{ .at_most = switch (f.type) {
+                    .quantity => react.atMost(Quantity),
                     .number => |t| switch (t) {
                         .bool => null,
                         inline else => |u| react.atMost(Zig(u)),
@@ -216,10 +220,10 @@ pub const Gom = struct {
     pub fn set(g: *Gom, obj: Obj, f: *const Field, text: []const u8) Error!void {
         var room: [16]u8 align(16) = undefined;
         const bytes = switch (f.holds) {
-            .quantity => |name| blk: {
+            .quantity => |own| blk: {
                 const was = std.mem.bytesToValue(Quantity, (g.rt.read(obj, f.name) catch return error.Stopped).bytes);
                 const q = try Quantity.parse(text, was.unit);
-                if (!q.fits(iface(measure(name)))) return error.DimensionMismatch;
+                if (!q.dim().eql(own.dim())) return error.DimensionMismatch;
                 room = raw(q);
                 break :blk &room;
             },
@@ -424,21 +428,12 @@ fn Zig(comptime n: Description.Number) type {
     };
 }
 
-/// The quantities of `gom4z.ts`.
-const Kind = enum { Length, Area, Volume, Angle };
-fn measure(name: []const u8) Kind {
-    return std.meta.stringToEnum(Kind, name).?;
-}
-fn iface(k: Kind) units.Iface {
-    return switch (k) {
-        .Length => .length,
-        .Area => .area,
-        .Volume => .volume,
-        .Angle => .angle,
+/// gom4z's for a unit of the program's, whose own it may not know yet.
+fn unitOf(a: Allocator, u: *const castle.Unit) Error!units.Unit {
+    for (u.factors) |f| if (f.of.symbol == null) {
+        _ = try calls.declared(f.of.name, f.of.size, f.of.dim);
     };
-}
-fn Measured(comptime k: Kind) type {
-    return units.Measure(iface(k));
+    return units.parseUnit(try u.symbol(a));
 }
 
 // What the program imports
@@ -457,17 +452,10 @@ var natives = [_]c.NativeSymbol{
     native("get_i64", getter(.i64), "(ii)I"),
     native("get_f32", getter(.f32), "(ii)f"),
     native("get_f64", getter(.f64), "(ii)F"),
-    native("get_unit", getUnit, "(ii)i"),
     native("set_i32", setter(.i32), "(iii)"),
     native("set_i64", setter(.i64), "(iiI)"),
     native("set_f32", setter(.f32), "(iif)"),
     native("set_f64", setter(.f64), "(iiF)"),
-    native("set_quantity", setQuantity, "(iiFi)"),
-    native("convert", convert, "(Fii)F"),
-    native("multiply", multiply, "(FiFi)F"),
-    native("divide", divide, "(FiFi)F"),
-    native("unit", lastUnit, "()i"),
-    native("symbol", symbol, "(ii)i"),
 };
 
 const Env = c.wasm_exec_env_t;
@@ -502,11 +490,7 @@ fn getter(comptime v: Val) fn (*Gom, [*]u64) void {
         fn f(g: *Gom, slots: [*]u64) void {
             const x, const bytes = g.get(slots) orelse return;
             slots[0] = switch (x.holds) {
-                .quantity => blk: {
-                    const q = std.mem.bytesToValue(Quantity, bytes);
-                    g.unit = q.unit;
-                    break :blk @bitCast(q.v);
-                },
+                .quantity => |own| @bitCast(std.mem.bytesToValue(Quantity, bytes).in(own) catch |e| return g.stop("{s}: {t}", .{ x.name, e })),
                 .ref => if (std.mem.bytesToValue(gom4z.RefSlot, bytes).get()) |o| g.addressOf(o).? else 0,
                 .object => std.mem.bytesToValue(u32, bytes),
                 .number => |n| switch (n) {
@@ -531,7 +515,7 @@ fn setter(comptime v: Val) fn (*Gom, [*]u64) void {
         fn f(g: *Gom, slots: [*]u64) void {
             const x = &g.fields[@as(u32, @truncate(slots[1]))];
             switch (x.holds) {
-                .quantity => unreachable,
+                .quantity => |own| g.put(slots, &raw(.{ .v = @bitCast(slots[2]), .unit = own })),
                 .ref => {
                     const at: u32 = @truncate(slots[2]);
                     var slot: gom4z.RefSlot = undefined;
@@ -550,18 +534,6 @@ fn setter(comptime v: Val) fn (*Gom, [*]u64) void {
     }.f;
 }
 
-fn getUnit(g: *Gom, slots: [*]u64) void {
-    slots[0] = @backingInt(g.unit);
-}
-fn lastUnit(g: *Gom, slots: [*]u64) void {
-    slots[0] = @backingInt(g.unit);
-}
-fn quantity(v: u64, unit: u64) Quantity {
-    return .{ .v = @bitCast(v), .unit = @fromBackingInt(@as(u32, @truncate(unit))) };
-}
-fn setQuantity(g: *Gom, slots: [*]u64) void {
-    g.put(slots, &raw(quantity(slots[2], slots[3])));
-}
 /// As a field holds it, nothing left undefined after it: values are
 /// compared by their bytes.
 fn raw(q: Quantity) [16]u8 {
@@ -569,29 +541,4 @@ fn raw(q: Quantity) [16]u8 {
     out[0..8].* = @bitCast(q.v);
     out[8..12].* = @bitCast(@backingInt(q.unit));
     return out;
-}
-fn convert(g: *Gom, slots: [*]u64) void {
-    const v = quantity(slots[0], slots[1]).in(@fromBackingInt(@as(u32, @truncate(slots[2])))) catch |e| return g.stop("a unit: {t}", .{e});
-    slots[0] = @bitCast(v);
-}
-fn multiply(g: *Gom, slots: [*]u64) void {
-    product(g, slots, Quantity.mul);
-}
-fn divide(g: *Gom, slots: [*]u64) void {
-    product(g, slots, Quantity.div);
-}
-/// Of one kind, both in the first one's unit: mm × in is mm².
-fn product(g: *Gom, slots: [*]u64, comptime f: fn (Quantity, Quantity) units.Error!Quantity) void {
-    const x = quantity(slots[0], slots[1]);
-    const y = quantity(slots[2], slots[3]);
-    const q = f(x, y.convert(x.unit) catch y) catch |e| return g.stop("a unit: {t}", .{e});
-    g.unit = q.unit;
-    slots[0] = @bitCast(q.v);
-}
-/// A unit's symbol, one UTF-16 unit at a time; 0: that was all.
-fn symbol(_: *Gom, slots: [*]u64) void {
-    var it: std.unicode.Utf8Iterator = .{ .bytes = @as(units.Unit, @fromBackingInt(@as(u32, @truncate(slots[0])))).symbol(), .i = 0 };
-    const i: u32 = @truncate(slots[1]);
-    for (0..i) |_| _ = it.nextCodepoint();
-    slots[0] = it.nextCodepoint() orelse 0;
 }

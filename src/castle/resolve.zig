@@ -10,7 +10,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const as = @import("assemblyscript");
 const program = @import("program.zig");
-const gom = @import("gom.zig");
+const dispatch = @import("dispatch.zig");
+const units = @import("units.zig");
 const classes = @import("class.zig");
 const flows = @import("flow.zig");
 const types = @import("types.zig");
@@ -61,8 +62,13 @@ pub const Resolver = struct {
     busy: std.AutoHashMapUnmanaged(*const Node, void) = .empty,
     /// How deep types and classes are made of others.
     depth: u32 = 0,
+    units: units.Units = .{},
+    /// Types found on the way to the one asked for: picking a version asks
+    /// for each more than once (`dispatch.zig`).
+    known: std.AutoHashMapUnmanaged(struct { *const Node, *const Flow, Type }, Type) = .empty,
+    asking: u32 = 0,
 
-    fn p(r: *Resolver) *program.Program {
+    pub fn p(r: *Resolver) *program.Program {
         return @alignCast(@fieldParentPtr("resolver", r));
     }
 
@@ -70,7 +76,7 @@ pub const Resolver = struct {
         if (says) try r.p().report(file, code, range, args);
     }
 
-    fn count(r: *Resolver, n: usize) Error![]const u8 {
+    pub fn count(r: *Resolver, n: usize) Error![]const u8 {
         return std.fmt.allocPrint(r.a, "{d}", .{n});
     }
 
@@ -79,6 +85,14 @@ pub const Resolver = struct {
     /// The type written as `node`, its names looked up from `scope` on, or
     /// among `given`.
     pub fn typeOf(r: *Resolver, node: *const Node, flow: ?*Flow, scope: *const Element, given: ?*const Given, says: bool) Error!?Type {
+        const t = try r.anyType(node, flow, scope, given, says) orelse return null;
+        if (t.asUnit() == null) return t;
+        try r.say(says, scope.file, .type_is_illegal_in_this_context, node.range, &.{t.text()});
+        return null;
+    }
+
+    /// `typeOf`, or a unit: what may stand between `<` and `>`.
+    pub fn anyType(r: *Resolver, node: *const Node, flow: ?*Flow, scope: *const Element, given: ?*const Given, says: bool) Error!?Type {
         if (r.busy.contains(node)) {
             try r.p().report(scope.file, .not_implemented, node.range, &.{"Recursive types"});
             return null;
@@ -109,7 +123,10 @@ pub const Resolver = struct {
         const name = n.name[0].data.identifier.text;
         const simple = n.name.len == 1;
         if (simple) if (given) |g| if (g.get(name)) |t| {
-            if (n.arguments.len > 0) try r.say(says, file, .type_is_not_generic, node.range, &.{t.text()});
+            if (n.arguments.len > 0) {
+                if (hasUnits(t) and r.p().gom != null) return r.withUnit(t, n.arguments, node, flow, scope, given, says);
+                try r.say(says, file, .type_is_not_generic, node.range, &.{t.text()});
+            }
             return try r.maybeNull(t, n.nullable, says, file, node.range, t.text());
         };
         const found = try r.typeName(n.name, flow, scope, file, says) orelse return null;
@@ -125,7 +142,10 @@ pub const Resolver = struct {
                 return if (n.nullable) c.asType().nullable() else c.asType();
             },
             .alias => |alias| {
+                if (alias.unit) |unit| return r.unitType(unit, node, n.arguments, flow, scope, given, says);
                 if (alias.type) |t| {
+                    if (n.arguments.len > 0 and hasUnits(t) and alias.node == null and r.p().gom != null)
+                        return r.withUnit(t, n.arguments, node, flow, scope, given, says);
                     if (n.arguments.len > 0) try r.say(says, file, .type_is_not_generic, node.range, &.{try e.internalName(r.a)});
                     return try r.maybeNull(t, n.nullable, says, file, n.name[0].range, name);
                 }
@@ -138,7 +158,7 @@ pub const Resolver = struct {
                     _ = try r.typeArguments(params, n.arguments, flow, scope, &own_types, node.range, says) orelse return null;
                     types_ = &own_types;
                 } else if (n.arguments.len > 0) try r.p().report(file, .type_is_not_generic, node.range, &.{name});
-                const t = try r.typeOf(d.type, flow, e, types_, says) orelse return null;
+                const t = try r.anyType(d.type, flow, e, types_, says) orelse return null;
                 return try r.maybeNull(t, n.nullable, says, file, n.name[0].range, name);
             },
             .other => |what| {
@@ -149,6 +169,44 @@ pub const Resolver = struct {
         }
         try r.say(says, file, .cannot_find_name, typeNameRange(n.name), &.{name});
         return null;
+    }
+
+    fn hasUnits(t: Type) bool {
+        return t.isNumber() and t.unit() == null and t != .bool and t != .auto;
+    }
+
+    /// `n<U>`.
+    fn withUnit(r: *Resolver, n: Type, arguments: []const *Node, node: *const Node, flow: ?*Flow, scope: *const Element, given: ?*const Given, says: bool) Error!?Type {
+        const u = (try r.unitArguments(1, arguments, node, flow, scope, given, says) orelse return null)[0];
+        return try units.numberOf(r, n, u);
+    }
+
+    fn unitArguments(r: *Resolver, comptime n: usize, arguments: []const *Node, node: *const Node, flow: ?*Flow, scope: *const Element, given: ?*const Given, says: bool) Error!?[n]Type {
+        if (arguments.len != n) {
+            try r.say(says, scope.file, .expected_type_arguments_but_got, node.range, &.{ try r.count(n), try r.count(arguments.len) });
+            return null;
+        }
+        var out: [n]Type = undefined;
+        for (arguments, &out) |x, *u| {
+            u.* = try r.anyType(x, flow, scope, given, says) orelse return null;
+            if (u.*.asUnit() != null) continue;
+            try r.say(says, scope.file, .type_is_not_a_unit, x.range, &.{u.*.text()});
+            return null;
+        }
+        return out;
+    }
+
+    fn unitType(r: *Resolver, unit: std.meta.Child(@FieldType(program.Alias, "unit")), node: *const Node, arguments: []const *Node, flow: ?*Flow, scope: *const Element, given: ?*const Given, says: bool) Error!?Type {
+        switch (unit) {
+            .mul, .div => {
+                const x, const y = try r.unitArguments(2, arguments, node, flow, scope, given, says) orelse return null;
+                return try units.product(r, x, y, unit == .div);
+            },
+            else => {
+                _ = try r.unitArguments(0, arguments, node, flow, scope, given, says) orelse return null;
+                return if (unit == .one) try units.one(r) else units.declared(r, unit.declared);
+            },
+        }
     }
 
     fn maybeNull(r: *Resolver, t: Type, nullable: bool, says: bool, file: *const File, at: Range, name: []const u8) Error!Type {
@@ -169,7 +227,7 @@ pub const Resolver = struct {
         const at = arguments[0];
         const t = try r.typeOf(at, null, scope, given, says) orelse return null;
         switch (own) {
-            .native => return switch (t) {
+            .native => return switch (t.plain()) {
                 .i8, .i16, .i32, .isize, .auto => .i32,
                 .u8, .u16, .u32, .bool, .usize => .u32,
                 else => if (t.isReference()) .u32 else t,
@@ -283,9 +341,9 @@ pub const Resolver = struct {
         given.* = .empty;
         for (params, out, 0..) |x, *t, i| {
             t.* = (if (i < nodes.len)
-                try r.typeOf(nodes[i], flow, scope, &before, says)
+                try r.anyType(nodes[i], flow, scope, &before, says)
             else
-                try r.typeOf(x.data.type_parameter.default.?, flow, scope, &(try given.clone(r.a)), says)) orelse return null;
+                try r.anyType(x.data.type_parameter.default.?, flow, scope, &(try given.clone(r.a)), says)) orelse return null;
             try given.put(r.a, x.data.type_parameter.name.data.identifier.text, t.*);
         }
         return out;
@@ -300,7 +358,7 @@ pub const Resolver = struct {
             c.wraps = s.asType();
             return c;
         }
-        const name = switch (t) {
+        const name = switch (t.plain()) {
             .void => return null,
             .auto, .i32 => "I32",
             inline else => |k| if (comptime std.enums.tagName(Type, k)) |n| comptime name: {
@@ -310,7 +368,7 @@ pub const Resolver = struct {
             _ => unreachable,
         };
         const c = (try r.class(try r.p().classNamed(name), null, .empty, true)).?;
-        c.wraps = if (t == .auto) .i32 else t;
+        c.wraps = if (t == .auto) .i32 else t.plain();
         return c;
     }
 
@@ -327,27 +385,63 @@ pub const Resolver = struct {
     /// The function a call of `e` calls.
     pub fn inferCall(r: *Resolver, node: *const Node, e: *Element, flow: *Flow, says: bool) Error!?*Function {
         const s = node.data.call;
+        return r.inferFor(node, e, s.type_arguments, s.arguments, flow, says);
+    }
+
+    /// `e`, called at `node` with these.
+    pub fn inferFor(r: *Resolver, node: *const Node, e: *Element, type_arguments: ?[]const *Node, arguments: []const *Node, flow: *Flow, says: bool) Error!?*Function {
         const file = flow.source.scope.file;
         const f = &e.what.function;
-        if (s.type_arguments) |nodes| {
+        var first: []const Type = &.{};
+        if (type_arguments) |nodes| {
             if (!f.generic()) {
-                try r.say(says, file, .type_is_not_generic, s.callee.range, &.{try e.internalName(r.a)});
+                try r.say(says, file, .type_is_not_generic, calleeRange(node), &.{try e.internalName(r.a)});
                 return null;
             }
-            return r.functionIncluding(e, nodes, flow.source.scope, try flow.source.given.clone(r.a), node, says);
+            const params = f.node.type_parameters.?;
+            // As with asc, all that have no default, but where units are
+            // the rest may be worked out.
+            if (r.p().gom == null or nodes.len >= params.len)
+                return r.functionIncluding(e, nodes, flow.source.scope, try flow.source.given.clone(r.a), node, says);
+            const out = try r.a.alloc(Type, nodes.len);
+            for (nodes, out) |x, *t| t.* = try r.anyType(x, null, flow.source.scope, flow.source.given, says) orelse return null;
+            first = out;
         }
         if (!f.generic()) return r.function(e, null, .empty, says);
-        const found = try r.infer(node, e, f.node.type_parameters.?, flow, says) orelse return null;
+        const found = try r.infer(node, first, arguments, e, f.node.type_parameters.?, flow, says) orelse return null;
+        if (!try r.unitsMay(e, found, file, node, says)) return null;
         return r.function(e, found, try flow.source.given.clone(r.a), says);
     }
 
-    fn infer(r: *Resolver, node: *const Node, e: *Element, params: []const *Node, flow: *Flow, says: bool) Error!?[]const Type {
+    fn calleeRange(node: *const Node) Range {
+        return switch (node.data) {
+            .call => |x| x.callee.range,
+            .new => |x| typeNameRange(x.type),
+            else => node.range,
+        };
+    }
+
+    /// Whether these may be what `e` is made for: asc's own know no units.
+    fn unitsMay(r: *Resolver, e: *const Element, arguments: []const Type, file: *const File, at: *const Node, says: bool) Error!bool {
+        if (!e.file.library or e.file == r.p().gom) return true;
+        for (arguments) |t| if (t.asUnit() != null) {
+            try r.say(says, file, .type_is_illegal_in_this_context, at.range, &.{t.text()});
+            return false;
+        };
+        return true;
+    }
+
+    /// `first`: those written.
+    fn infer(r: *Resolver, node: *const Node, first: []const Type, arguments: []const *Node, e: *Element, params: []const *Node, flow: *Flow, says: bool) Error!?[]const Type {
         const file = flow.source.scope.file;
-        const arguments = if (node.data == .call) node.data.call.arguments else node.data.new.arguments;
         var given = try flow.source.given.clone(r.a);
         var own: std.StringHashMapUnmanaged(void) = .empty;
-        for (params) |x| {
+        for (params, 0..) |x, i| {
             const name = x.data.type_parameter.name.data.identifier.text;
+            if (i < first.len) {
+                try given.put(r.a, name, first[i]);
+                continue;
+            }
             try given.put(r.a, name, .auto);
             try own.put(r.a, name, {});
         }
@@ -359,7 +453,8 @@ pub const Resolver = struct {
                 if (q.kind == .rest) {
                     try r.say(says, file, .type_argument_expected, (if (arguments.len > 0)
                         arguments[0].range.join(arguments[arguments.len - 1].range)
-                    else if (node.data == .call) node.data.call.callee.range else typeNameRange(node.data.new.type)).atEnd(), &.{});
+                    else
+                        calleeRange(node)).atEnd(), &.{});
                 } else try r.say(says, file, .expected_arguments_but_got, node.range, &.{ try r.count(parameters.len), try r.count(arguments.len) });
                 return null;
             };
@@ -378,18 +473,17 @@ pub const Resolver = struct {
                     .body => |f| &f.given,
                     else => null,
                 };
-                t.* = try r.typeOf(default, null, e, from, says) orelse return null;
+                t.* = try r.anyType(default, null, e, from, says) orelse return null;
                 continue;
             }
-            const at = if (node.data == .call) node.data.call.callee.range else typeNameRange(node.data.new.type);
-            try r.say(says, file, .type_argument_expected, at.atEnd(), &.{});
+            try r.say(says, file, .type_argument_expected, calleeRange(node).atEnd(), &.{});
             return null;
         }
         return out;
     }
 
     /// Whether a type is written with one of these.
-    fn mentions(node: *const Node, params: []const *Node) bool {
+    pub fn mentions(node: *const Node, params: []const *Node) bool {
         switch (node.data) {
             .named_type => |n| {
                 if (n.name.len == 1) for (params) |x|
@@ -411,6 +505,7 @@ pub const Resolver = struct {
         switch (node.data) {
             .named_type => |n| {
                 if (n.arguments.len > 0) {
+                    if (r.p().gom != null and try r.propagateUnit(n, t, e, given, own)) return;
                     const c = t.class() orelse return;
                     const of = try r.typeName(n.name, null, e, e.file, true) orelse return;
                     if (of.what != .class or c.prototype != of) return;
@@ -434,6 +529,28 @@ pub const Resolver = struct {
         }
     }
 
+    /// `propagate`, for a number with a unit or a unit.
+    fn propagateUnit(r: *Resolver, n: @FieldType(Node.Data, "named_type"), t: Type, e: *Element, given: *Given, own: *const std.StringHashMapUnmanaged(void)) Error!bool {
+        if (t.unit()) |u| {
+            if (n.name.len != 1 or n.arguments.len != 1) return true;
+            const name = n.name[0].data.identifier.text;
+            if (given.get(name)) |now| if (now == .auto or (own.contains(name) and now.assignable(t.plain(), false)))
+                try given.put(r.a, name, t.plain());
+            try r.propagate(n.arguments[0], u, e, given, own);
+            return true;
+        }
+        if (t.asUnit() != null) {
+            const of = try r.typeName(n.name, null, e, e.file, false) orelse return true;
+            const unit = if (of.what == .alias) of.what.alias.unit orelse return true else return true;
+            if (unit != .mul or n.arguments.len != 2) return true;
+            const x, const y = .{ n.arguments[0].data, n.arguments[1].data };
+            if (x != .named_type or y != .named_type or !std.mem.eql(u8, x.named_type.name[0].data.identifier.text, y.named_type.name[0].data.identifier.text)) return true;
+            if (try units.root(r, t)) |u| try r.propagate(n.arguments[0], u, e, given, own);
+            return true;
+        }
+        return !t.isReference();
+    }
+
     // Functions
 
     pub fn functionIncluding(r: *Resolver, e: *Element, nodes: []const *Node, scope: *const Element, types_: Given, at: *const Node, says: bool) Error!?*Function {
@@ -448,6 +565,7 @@ pub const Resolver = struct {
             for (c.prototype.what.class.node.type_parameters.?, has) |x, t| try given.put(r.a, x.data.type_parameter.name.data.identifier.text, t);
         };
         const found = try r.typeArguments(f.node.type_parameters.?, nodes, null, scope, &given, at.range, says) orelse return null;
+        if (!try r.unitsMay(e, found, scope.file, at, says)) return null;
         return r.function(e, found, given, says);
     }
 
@@ -511,12 +629,13 @@ pub const Resolver = struct {
 
     pub fn newFunction(r: *Resolver, e: *Element, arguments: ?[]const Type, given: Given, s: *const Signature, key: []const u8) Error!*Function {
         const made = try r.a.create(Function);
+        const named = if (e.version) try std.fmt.allocPrint(r.a, "{s}({s})", .{ e.name, try r.keyOf(s.params) }) else e.name;
         made.* = .{
             .node = e.what.function.node,
             .element = e,
             .self = .{
                 .node = e.node,
-                .name = if (key.len == 0) e.name else try std.fmt.allocPrint(r.a, "{s}<{s}>", .{ e.name, key }),
+                .name = if (key.len == 0) named else try std.fmt.allocPrint(r.a, "{s}<{s}>", .{ named, key }),
                 .parent = e.parent,
                 .file = e.file,
                 .flags = e.flags,
@@ -534,6 +653,10 @@ pub const Resolver = struct {
         made.self.what = .{ .body = made };
         const name = try made.self.internalName(r.a);
         if ((try r.functions.getOrPut(r.a, name)).found_existing) {
+            // Of two versions both are wrong, whichever a call would take.
+            const muted = r.p().muted;
+            if (e.version) r.p().muted = 0;
+            defer r.p().muted = muted;
             try r.p().report(e.file, .duplicate_function_implementation, made.node.name.range, &.{});
             made.state = .failed;
         }
@@ -554,6 +677,15 @@ pub const Resolver = struct {
                 break :fits f.signature.assignable(g.signature, true);
             }
             if (f.element.flags.constructor) return;
+            if (f.element.version and old.what == .multi) {
+                // Another version, or one for the same types.
+                for (try dispatch.versionsOf(r.a, old)) |x| {
+                    if (x.e.what.function.generic() != f.element.what.function.generic()) continue;
+                    const g = try r.function(x.e, arguments, .empty, false) orelse continue;
+                    if (std.mem.eql(Type, g.signature.params, f.signature.params)) break :fits f.signature.assignable(g.signature, true);
+                }
+                return;
+            }
             if (old.what != .function) break :fits false;
             if (old.what.function.generic() != (arguments != null and arguments.?.len > 0))
                 return r.say(true, f.element.file, .cannot_override_generic_method_with_a_non_generic_method_or_vice_versa, at, &.{name});
@@ -579,6 +711,10 @@ pub const Resolver = struct {
                 if (e.flags.get or e.flags.set) {
                     const x = try r.property(d.self.member(nameOf(e.what.function.node.name)).?, true) orelse continue;
                     if (if (e.flags.get) x.getter else x.setter) |g| try out.put(r.a, g, {});
+                } else if (e.version) {
+                    if (m.what.function.generic() != e.what.function.generic()) continue;
+                    const g = try r.function(try r.boundTo(m, d), f.arguments, .empty, true) orelse continue;
+                    if (std.mem.eql(Type, g.signature.params, f.signature.params)) try out.put(r.a, g, {});
                 } else if (d.self.member(m.name)) |b| {
                     if (b.what.function.generic() == e.what.function.generic())
                         if (try r.function(b, f.arguments, .empty, true)) |g| try out.put(r.a, g, {});
@@ -635,9 +771,10 @@ pub const Resolver = struct {
         };
         const params = k.node.type_parameters.?;
         const found = (if (nodes == null and new != null and constructor != null and flow != null and given.count() == 0)
-            try r.infer(new.?, constructor.?, params, flow.?, true)
+            try r.infer(new.?, &.{}, new.?.data.new.arguments, constructor.?, params, flow.?, true)
         else
             try r.typeArguments(params, nodes orelse &.{}, flow, scope, &given, at.range, says)) orelse return null;
+        if (!try r.unitsMay(e, found, scope.file, at, says)) return null;
         return r.class(e, found, given, says);
     }
 
@@ -756,6 +893,12 @@ pub const Resolver = struct {
             };
             own: switch (m.what) {
                 .function => try members.put(a, m.name, try r.boundTo(m, c)),
+                .multi => {
+                    const e = try r.boundTo(m, c);
+                    if (members.get(m.name)) |old| if (old != e and old.what == .multi)
+                        try e.what.multi.others.append(a, .{ .e = old, .older = true });
+                    try members.put(a, m.name, e);
+                },
                 .property => {
                     const e = try r.boundTo(m, c);
                     if (e.what.property.field == null) {
@@ -820,6 +963,7 @@ pub const Resolver = struct {
         const bound = switch (m.what) {
             .function => |*f| &f.bound,
             .property => |*x| &x.bound,
+            .multi => |x| &x.bound,
             else => unreachable,
         };
         if (bound.get(c)) |e| return e;
@@ -837,6 +981,12 @@ pub const Resolver = struct {
                 if (x.getter) |g| x.getter = try r.boundTo(g, c);
                 if (x.setter) |g| x.setter = try r.boundTo(g, c);
             },
+            .multi => |*x| {
+                const m_ = try r.a.create(program.Multi);
+                m_.* = .{ .own = if (x.*.own) |o| try r.boundTo(o, c) else null };
+                for (x.*.others.items) |o| try m_.others.append(r.a, .{ .e = try r.boundTo(o.e, c), .older = o.older });
+                x.* = m_;
+            },
             else => unreachable,
         }
         try bound.put(r.a, c, e);
@@ -845,9 +995,13 @@ pub const Resolver = struct {
 
     // Expressions
 
-    fn globalType(r: *Resolver, e: *Element, says: bool) Error!?Type {
+    pub fn globalType(r: *Resolver, e: *Element, says: bool) Error!?Type {
         const g = &e.what.global;
         if (g.type) |t| return t;
+        if (g.unit) {
+            g.type = try units.numberOf(r, .f64, try units.declared(r, e) orelse return null);
+            return g.type;
+        }
         g.type = if (g.type_node) |t|
             try r.typeOf(t, null, e.parent.?, null, says)
         else if (g.initializer) |x|
@@ -872,7 +1026,8 @@ pub const Resolver = struct {
                 else => return null,
             },
         };
-        if (try r.wrapper(t)) |c| if (c.wraps) |w| return if (t == .auto) t else w;
+        if (!t.isReference()) return t;
+        if (try r.wrapper(t)) |c| if (c.wraps) |w| return w;
         return t;
     }
 
@@ -880,7 +1035,7 @@ pub const Resolver = struct {
         return if (try r.wrapper(t)) |c| .{ .class = c } else null;
     }
 
-    fn unwrapped(whole: *const Node) *const Node {
+    pub fn unwrapped(whole: *const Node) *const Node {
         var node = whole;
         while (node.data == .parenthesized) node = node.data.parenthesized.expression;
         return node;
@@ -1183,10 +1338,21 @@ pub const Resolver = struct {
         if (r.busy.contains(whole)) return null;
         try r.busy.put(r.a, whole, {});
         defer _ = r.busy.remove(whole);
-        return r.resolved(whole, flow, want, says);
+        if (!r.p().extended) return r.resolved(whole, flow, want, says);
+        if (r.known.get(.{ whole, flow, want })) |t| return t;
+        r.asking += 1;
+        defer {
+            r.asking -= 1;
+            if (r.asking == 0) r.known.clearRetainingCapacity();
+        }
+        const t = try r.resolved(whole, flow, want, says) orelse return null;
+        try r.known.put(r.a, .{ whole, flow, want }, t);
+        return t;
     }
 
-    fn resolved(r: *Resolver, whole: *const Node, flow: *Flow, want: Type, says: bool) Error!?Type {
+    fn resolved(r: *Resolver, whole: *const Node, flow: *Flow, wanted: Type, says: bool) Error!?Type {
+        // A number written has no unit but what it is given.
+        const want = wanted.plain();
         const node = unwrapped(whole);
         const file = flow.source.scope.file;
         switch (node.data) {
@@ -1201,8 +1367,13 @@ pub const Resolver = struct {
             .unary_prefix => |x| return r.prefix(node, x.operator, x.operand, flow, want, says),
             .unary_postfix => |x| {
                 const t = try r.expression(x.operand, flow, want, says) orelse return null;
+                switch (try dispatch.operator(r, node, Operator.postfix(x.operator).?, &.{x.operand}, flow, says)) {
+                    .none => {},
+                    .failed => return null,
+                    .function => |f| return f.signature.result,
+                }
                 if (try r.overload(t, Operator.postfix(x.operator).?)) |f| return f.signature.result;
-                if (t.isNumber()) return t;
+                if (t.isNumber() and t.unit() == null) return t;
                 try r.say(says, file, .the_operator_cannot_be_applied_to_type, node.range, &.{ @tagName(x.operator), t.text() });
                 return null;
             },
@@ -1220,7 +1391,9 @@ pub const Resolver = struct {
             .identifier => {
                 const on = try r.lookupName(node, flow, flow.source.scope, says) orelse return null;
                 var to = on;
-                if (on == .element and on.element.what == .function) to = .{ .function = try r.function(on.element, null, .empty, says) orelse return null };
+                if (on == .element and on.element.what == .multi) {
+                    if (try dispatch.wanted(r, on.element, want)) |f| to = .{ .function = f };
+                } else if (on == .element and on.element.what == .function) to = .{ .function = try r.function(on.element, null, .empty, says) orelse return null };
                 return try r.typeOfTarget(to) orelse {
                     try r.say(says, file, .expression_cannot_be_represented_by_a_type, node.range, &.{});
                     return null;
@@ -1253,9 +1426,14 @@ pub const Resolver = struct {
         }
         if (op == .typeof) return try r.string();
         const t = try r.expression(operand, flow, want, says) orelse return null;
+        switch (try dispatch.operator(r, node, Operator.prefix(op).?, &.{operand}, flow, says)) {
+            .none => {},
+            .failed => return null,
+            .function => |f| return f.signature.result,
+        }
         if (try r.overload(t, Operator.prefix(op).?)) |f| return f.signature.result;
         if (op == .@"!") return .bool;
-        if (t.isNumber()) return if (op == .@"~") t.integer() else t;
+        if (t.isNumber() and (t.unit() == null or op == .@"-" or op == .@"+")) return if (op == .@"~") t.integer() else t;
         try r.say(says, file, .the_operator_cannot_be_applied_to_type, node.range, &.{ @tagName(op), t.text() });
         return null;
     }
@@ -1269,13 +1447,11 @@ pub const Resolver = struct {
             else => {},
         }
         const a = try r.expression(left, flow, want, says) orelse return null;
-        if (r.p().gom != null and (op == .@"*" or op == .@"/")) {
-            const b = try r.expression(right, flow, if (a.isReference()) .auto else a, false) orelse return null;
-            if (try gom.productType(r.p(), op, a, b)) |t| {
-                if (t == null) try r.say(says, file, .operator_cannot_be_applied_to_types_and, node.range, &.{ name, a.text(), b.text() });
-                return t;
-            }
-        }
+        if (Operator.binary(op)) |o| switch (try dispatch.operator(r, node, o, &.{ left, right }, flow, says)) {
+            .none => {},
+            .failed => return null,
+            .function => |f| return f.signature.result,
+        };
         if (Operator.binary(op)) |o| if (try r.overload(a, o)) |f| return f.signature.result;
         switch (op) {
             .@"==", .@"!=" => return .bool,
@@ -1302,14 +1478,19 @@ pub const Resolver = struct {
             .element => |e| switch (e.what) {
                 .function => {
                     if (e.file.library and std.mem.eql(u8, e.name, "unchecked") and x.arguments.len > 0) return r.expression(x.arguments[0], flow, want, says);
+                    if (try dispatch.unitMath(r, node, e, flow)) |f| return f.signature.result;
                     const f = try r.inferCall(node, e, flow, says) orelse return null;
+                    return f.signature.result;
+                },
+                .multi => {
+                    const f = try dispatch.call(r, node, e, flow, says) orelse return null;
                     return f.signature.result;
                 },
                 .property => property: {
                     on = .{ .property = try r.property(e, says) orelse return null };
                     break :property on.property.type;
                 },
-                .global => |g| g.type,
+                .global => |g| if (g.unit and x.arguments.len == 1) return r.globalType(e, says) else g.type,
                 .value, .@"enum" => .i32,
                 else => null,
             },

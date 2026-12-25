@@ -2,56 +2,115 @@
 
 const std = @import("std");
 const castle = @import("castle");
+const check = @import("check.zig");
 const Running = @import("run.zig").Running;
 const testing = std.testing;
 const Out = std.Io.Writer.Allocating;
 
-const start = "import { $prop, $state, $derived, Length, Area, Volume, Angle, mm, cm, inch, deg, rad } from \"gom4z\";\n";
+const start = "import { $prop, $state, $derived, one, Mul, Div, Length, Area, Volume, Angle, mm, cm, m, inch, deg, rad, s, hour, kg, convert, hasUnit, sameKind, scaleOf, symbolOf } from \"gom4z\";\n";
 
-/// What `source` writes, optimized and not.
-fn says(source: []const u8, expected: []const u8) !void {
-    const text = try std.mem.concat(testing.allocator, u8, &.{ start, source });
-    defer testing.allocator.free(text);
-    for ([_]bool{ false, true }) |optimize| {
-        var out: Out = .init(testing.allocator);
-        defer out.deinit();
-        var made = try castle.compile(testing.allocator, text, .{ .optimize = optimize });
-        defer made.deinit();
-        try made.tell(&out.writer);
-        if (made.wasm) |w| if (try Running.start(testing.allocator, testing.io, w, made.gom, &out.writer)) |r| r.end();
-        try testing.expectEqualStrings(expected, out.written());
-    }
+fn says(comptime source: []const u8, expected: []const u8) !void {
+    return check.says(start ++ source, expected);
+}
+fn wrong(comptime source: []const u8, expected: []const u8) !void {
+    return check.wrong(start ++ source, expected);
 }
 
-test "gom: quantities" {
+test "units: numbers with them" {
     try says(
-        \\const a = mm(5), b = inch(1);
-        \\console.log((a + b).toString());
-        \\console.log((b - a).toString());
-        \\console.log((-a * 2).toString() + ", " + (2 * a).toString() + ", " + (a / 2).toString());
-        \\console.log((b / a).toString());
-        \\const c: Area = a * cm(1);
-        \\console.log(c.toString() + ", " + (c * a).toString() + ", " + (c / a).toString());
-        \\console.log((a * a * a / (a * a)).toString());
-        \\console.log(c.in(mm).toString());
-        \\console.log(deg(180).in(rad).toString());
-        \\console.log((cm(1) == mm(10)).toString() + " " + (cm(1) > mm(10)).toString() + " " + (a != b).toString());
-        \\const none: Length | null = null;
-        \\console.log((none == null).toString());
-        \\let d = a; d += b; d *= 2; d /= 4;
-        \\console.log(d.toString() + ", " + a.toString());
+        \\const w = 60 * mm, h: Length = mm(40), a: Area = w * h, v: f64<Div<mm, s>> = w / (2 * s);
+        \\console.log([w + h, w - h, -w, w % (7 * mm), w * 2, 2 * w, w / 4].join(" "));
+        \\console.log((a / w).toString() + " " + (h / (w * w / h)).toString() + " " + (w / h).toString() + " " + (1 / v).toString());
+        \\console.log([w > h, w <= h, w == h, w != h, w > 0, 0 < w].join(" "));
+        \\let x = w; x += h; x *= 2; x /= 4; x -= 1 * mm;
+        \\console.log(x.toString() + " " + (w as f64).toString() + ` ${w}`);
+        \\console.log([convert<mm>(1 * inch), convert<mm>(a / (30 * mm))].join(" ") + " " + convert<inch>(127 * mm).toString() + " " + convert<rad>(180 * deg).toString());
+        \\console.log(Math.min(w, h).toString() + " " + Math.sin(90 * deg).toString() + " " + Math.sqrt(w * w).toString() + " " + Math.hypot(30 * mm, h).toString());
+        \\const small = 1.5 as f32<mm>, whole = 7 as i32<mm>;
+        \\console.log((small * 2).toString() + " " + (whole / 2).toString() + " " + sizeof<f32<mm>>().toString());
+        \\console.log(symbolOf<Div<Mul<kg, m>, Mul<s, s>>>() + " " + scaleOf<Area>().toString() + " " + hasUnit<f64>().toString());
+        \\const all: Length[] = [w, h, 0]; all.push(5 * mm);
+        \\console.log(all.reduce((x, y) => x + y, 0 * mm).toString() + " " + all.join(" "));
     ,
-        \\30.4 mm
-        \\0.8031496062992126 in
-        \\-10 mm, 10 mm, 2.5 mm
-        \\5.08
-        \\50 mm², 250 mm³, 10 mm
-        \\5 mm
-        \\50.0
-        \\3.141592653589793
-        \\true false true
-        \\true
-        \\15.2 mm, 5 mm
+        \\100.0 20.0 -60.0 4.0 120.0 120.0 15.0
+        \\40.0 0.4444444444444444 1.5 0.03333333333333333
+        \\true false false true true true
+        \\49.0 60.0 60.0
+        \\25.4 80.0 5.0 3.141592653589793
+        \\40.0 1.0 60.0 50.0
+        \\3.0 3 4
+        \\kg·m/s² 0.000001 false
+        \\105.0 60.0 40.0 0.0 5.0
+        \\
+    );
+}
+
+test "units: your own, and functions for any" {
+    try says(
+        \\@unit const hand = 4 * inch;
+        \\@unit export const knot = 1852 * m / hour;
+        \\console.log(convert<mm>(2 * hand).toString() + " " + convert<Div<m, s>>(36 * knot).toString() + " " + symbolOf<Div<hand, s>>());
+        \\function twice<U>(x: f64<U>): f64<U> { return x + x; }
+        \\class Box<U> { constructor(public w: f64<U>) {} get area(): f64<Mul<U, U>> { return this.w * this.w; } }
+        \\console.log(twice(3 * hand).toString() + " " + new Box(5 * cm).area.toString());
+        \\@multi function kind(x: f64): string { return "number"; }
+        \\@multi function kind(x: f64<mm>): string { return "mm"; }
+        \\@multi function kind<U>(x: f64<U>): string {
+        \\  if (sameKind<U, mm>()) return kind(convert<mm>(x));
+        \\  else if (sameKind<U, deg>()) return "angle";
+        \\  return "unit " + symbolOf<U>();
+        \\}
+        \\@multi function kind<T>(x: T): string { return hasUnit<T>() ? "unit" : "any"; }
+        \\console.log([kind(1), kind(w()), kind(2 * inch), kind(3 * rad), kind(4 * kg), kind("x"), kind(1 as i32<mm>)].join(", "));
+        \\function w(): Length { return 1 * mm; }
+    ,
+        \\203.2 18.52 hand/s
+        \\6.0 25.0
+        \\number, mm, mm, angle, unit kg, any, mm
+        \\
+    );
+}
+
+test "units: what is wrong" {
+    try wrong(
+        \\const w = 60 * mm;
+        \\w + 5;
+        \\w + 1 * inch;
+        \\let a: f64 = w;
+        \\a = w;
+        \\const b: Length = 5;
+        \\const c: Length = 3 * inch;
+        \\w as f64<inch>;
+        \\let d = w; d++;
+        \\w ** 2;
+        \\Math.sin(w);
+        \\convert<kg>(w);
+        \\let e: mm = 5;
+        \\let f: f64<Length>;
+        \\new Array<mm>();
+        \\sqrt(w);
+        \\function area(w: Length, h: Length): Area { return w * h; }
+        \\area(3, 4 * mm);
+        \\@unit const bad = -3 * mm;
+        \\let x: f64<bad>;
+    ,
+        \\No version of '+' takes (f64<mm>, i32). There is (N<U>, N<U>).
+        \\No version of '+' takes (f64<mm>, f64<inch>). There is (N<U>, N<U>).
+        \\Conversion from type 'f64<mm>' to 'f64' requires an explicit cast.
+        \\Conversion from type 'f64<mm>' to 'f64' requires an explicit cast.
+        \\Conversion from type 'f64' to 'f64<mm>' requires an explicit cast.
+        \\Type 'f64<inch>' is not assignable to type 'f64<mm>'.
+        \\Type 'f64<mm>' is not assignable to type 'f64<inch>'.
+        \\No version of '++' takes (f64<mm>). There is none.
+        \\No version of '**' takes (f64<mm>, i32). There is none.
+        \\User-defined: "This takes an angle."
+        \\User-defined: "These units measure different things, so neither can be converted to the other."
+        \\Type 'mm' is illegal in this context.
+        \\'f64<mm>' is not a unit.
+        \\Type 'mm' is illegal in this context.
+        \\Operation 'sqrt' cannot be applied to type 'f64<mm>'.
+        \\Conversion from type 'f64' to 'f64<mm>' requires an explicit cast.
+        \\What a unit is worth is a number above 0, or that times or by other units, known while compiling.
         \\
     );
 }
@@ -121,7 +180,7 @@ test "gom: objects in objects, classes above, text the collector leaves alone" {
 
 test "gom: what stops a program" {
     const A = "@gom class A { w: Length = $prop(mm(5), mm(1), mm(9)); n: i32 = $state(0); bad: i32 = $derived(broken(this)); loop: i32 = $derived(this.loop2); loop2: i32 = $derived(this.loop); zero: i32 = $derived(1 / this.n); }\nfunction broken(a: A): i32 { a.n = 5; return 1; }\nconst a = new A();";
-    try says(A ++ "a.w = cm(1);", "Stopped: w: 1 cm is not in 1 mm to 9 mm\n");
+    try says(A ++ "a.w = 10 * mm;", "Stopped: w: 10 mm is not in 1 mm to 9 mm\n");
     try says(A ++ "a.bad;", "Stopped: a $derived (bad) cannot write state: n\n");
     try says(A ++ "a.loop;", "Stopped: loop depends on itself\n");
     try says(A ++ "a.zero;", "Stopped: integer divide by zero\n");
@@ -129,26 +188,13 @@ test "gom: what stops a program" {
 }
 
 test "gom: what is not compiled" {
-    for ([_][2][]const u8{
-        .{ "class A { n: i32 = $state(1); }\nnew A();", "'$state' gives a field of a class marked '@gom' its value; it means nothing elsewhere." },
-        .{ "let n = $derived(1);", "'$derived' gives a field of a class marked '@gom' its value; it means nothing elsewhere." },
-        .{ "class A {}\n@gom class B extends A {}\nnew B();", "'B' is marked '@gom' and 'A' is not: one can only extend the other if both are." },
-        .{ "@gom class A { n: i32 = $state(1); m: i32 = $derived(this.n = 2); }\nnew A();", "What a '$derived' is worked out by cannot write state: 'n'." },
-        .{ "@gom class A { n: i32 = $derived(1); }\nnew A().n = 2;", "Cannot assign to 'main/A#n' because it is a constant or a read-only property." },
-        .{ "@gom class A { w: Length = $prop(5); }\nnew A();", "Type 'i32' is not assignable to type '~lib/gom4z/Length'." },
-        .{ "mm(1) + deg(1);", "Type '~lib/gom4z/Angle' is not assignable to type '~lib/gom4z/Length'." },
-        .{ "mm(1) * deg(1);", "Operator '*' cannot be applied to types '~lib/gom4z/Length' and '~lib/gom4z/Angle'." },
-        .{ "2 / mm(1);", "Operator '/' cannot be applied to types 'i32' and '~lib/gom4z/Length'." },
-    }) |t| {
-        const text = try std.mem.concat(testing.allocator, u8, &.{ start, t[0] });
-        defer testing.allocator.free(text);
-        var made = try castle.compile(testing.allocator, text, .{});
-        defer made.deinit();
-        try testing.expect(made.problems.len > 0);
-        const said = try std.fmt.allocPrint(testing.allocator, "{f}", .{made.problems[0]});
-        defer testing.allocator.free(said);
-        try testing.expectEqualStrings(t[1], said);
-    }
+    try wrong("class A { n: i32 = $state(1); }\nnew A();", "'$state' gives a field of a class marked '@gom' its value; it means nothing elsewhere.\n");
+    try wrong("let n = $derived(1);", "'$derived' gives a field of a class marked '@gom' its value; it means nothing elsewhere.\n");
+    try wrong("class A {}\n@gom class B extends A {}\nnew B();", "'B' is marked '@gom' and 'A' is not: one can only extend the other if both are.\n");
+    try wrong("@gom class A { n: i32 = $state(1); m: i32 = $derived(this.n = 2); }\nnew A();", "What a '$derived' is worked out by cannot write state: 'n'.\n");
+    try wrong("@gom class A { n: i32 = $derived(1); }\nnew A().n = 2;", "Cannot assign to 'main/A#n' because it is a constant or a read-only property.\n");
+    try wrong("@gom class A { w: Length = $prop(5); }\nnew A();", "Conversion from type 'f64' to 'f64<mm>' requires an explicit cast.\n");
+    try wrong("@gom class A { w: Length = $prop(5 * mm); a: Area = $derived(this.w); }\nnew A();", "Type 'f64<mm>' is not assignable to type 'f64<Mul<mm, mm>>'.\n");
 }
 
 test "gom: none of it in a program that does not import it" {
@@ -163,9 +209,11 @@ test "gom: set and read from outside" {
     var out: Out = .init(gpa);
     defer out.deinit();
     var made = try castle.compile(gpa, start ++
+        \\@unit const hand = 4 * inch;
         \\@gom export class Plate {
         \\  width: Length = $prop(mm(60), mm(10), mm(200)); holes: i32 = $prop(4, 1);
         \\  pitch: Length = $derived(this.width / this.holes); area: Area = $derived(this.width * this.width);
+        \\  tall: f64<hand> = $prop(3 * hand); speed: f64<Div<mm, s>> = $derived(this.width / (2 * s));
         \\}
     , .{});
     defer made.deinit();
@@ -185,5 +233,13 @@ test "gom: set and read from outside" {
     try out.writer.writeAll(", ");
     try g.show(p, g.field(p, "pitch").?, &out.writer);
     try testing.expectEqual(runs + 1, r.world.react.runs);
-    try testing.expectEqualStrings("2 in, 1 in", out.written());
+    // As it was given, and as it is read.
+    try out.writer.writeAll("; ");
+    try g.show(p, g.field(p, "width").?, &out.writer);
+    try out.writer.writeAll(", ");
+    try g.show(p, g.field(p, "speed").?, &out.writer);
+    try g.set(p, g.field(p, "tall").?, "2");
+    try out.writer.writeAll("; ");
+    try g.show(p, g.field(p, "tall").?, &out.writer);
+    try testing.expectEqualStrings("50.8 mm, 25.4 mm; 4 in, 50.8 mm/s; 2 hand", out.written());
 }

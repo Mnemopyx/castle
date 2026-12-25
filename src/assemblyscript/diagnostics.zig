@@ -221,6 +221,17 @@ pub const Code = enum(u16) {
     gom_field_declared_already = 9002,
     gom_extends_other = 9003,
     gom_derived_writes = 9004,
+    // Of several versions of a function (`castle/dispatch.zig`).
+    version_none = 9005,
+    version_several = 9006,
+    version_when_run = 9007,
+    operator_of_numbers = 9008,
+    called_from = 9009,
+    // Of units (`castle/units.zig`).
+    unit_unknown = 9010,
+    unit_with_offset = 9011,
+    unit_not_known = 9012,
+    type_is_not_a_unit = 9013,
 
     /// The message, `{0}` standing for the problem's argument.
     pub fn message(code: Code) []const u8 {
@@ -437,6 +448,15 @@ pub const Code = enum(u16) {
             .gom_field_declared_already => "'{0}' is a field of '{1}' already; a class marked '@gom' cannot declare it again.",
             .gom_extends_other => "'{0}' is marked '@gom' and '{1}' is not: one can only extend the other if both are.",
             .gom_derived_writes => "What a '$derived' is worked out by cannot write state: '{0}'.",
+            .version_none => "No version of '{0}' takes ({1}). There is {2}.",
+            .version_several => "Versions of '{0}' suit ({1}) equally well: {2}.",
+            .version_when_run => "'{0}' is picked by the declared types, but this object may be of a class that a closer version is for: {1}. Say which is meant with 'as'.",
+            .operator_of_numbers => "An operator takes at least one class, or one number with a unit: '{0}'.",
+            .called_from => "This call of '{0}' led to it.",
+            .unit_unknown => "gom4z has no unit '{0}'. One of your own is worth something: '@unit const {0} = 4 * mm'.",
+            .unit_with_offset => "'{0}' does not start at zero, so it cannot be a number's unit.",
+            .type_is_not_a_unit => "'{0}' is not a unit.",
+            .unit_not_known => "What a unit is worth is a number above 0, or that times or by other units, known while compiling.",
         };
     }
 };

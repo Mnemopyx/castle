@@ -97,7 +97,7 @@ const Builtin = enum {
 /// is written as a method of.
 pub fn call(c: *Converter, e: *const Element, this: ?*const Node, node: *const Node, want: Type) E {
     const s = node.data.call;
-    if (e.file == c.p.gom) return gom.misplaced(c, node, e.name);
+    if (e.file == c.p.gom) return try gom.ask(c, node, e.name) orelse gom.misplaced(c, node, e.name);
     const inside = e.parent.?.what == .namespace;
     const name = if (inside) try std.fmt.allocPrint(c.a, "{s}.{s}", .{ e.parent.?.name, e.name }) else e.name;
     var b: Call = .{ .c = c, .node = node, .args = s.arguments, .want = want, .name = e.name, .of = e };
@@ -261,7 +261,21 @@ const Call = struct {
                 _ = try b.noType();
                 const said = if (b.args.len > 0) b.args[0].range else b.node.range;
                 if (what != .ERROR) return m.e(.{ .block = .{ .label = c.label(), .code = &.{} } });
-                c.report(.user_defined, b.node.range, &.{c.file.tree.?.source[said.start..said.end]});
+                const text = c.file.tree.?.source[said.start..said.end];
+                // With the call it is about: of what is Castle's own, only
+                // that.
+                const own = c.file == c.p.gom;
+                if (!own) c.report(.user_defined, b.node.range, &.{text});
+                var i = c.inlining.items.len;
+                const asked = while (i > 0) {
+                    i -= 1;
+                    const f = c.inlining.items[i];
+                    if (f.asked) |a| if (a.file != c.p.gom) break .{ a, f };
+                } else if (c.flow.source.function) |f| if (f.asked) |a| .{ a, f } else return c.trap() else return c.trap();
+                const at, const f = asked;
+                if (own) {
+                    try c.p.report(at.file, .user_defined, at.node.range, &.{text});
+                } else try c.p.report(at.file, .called_from, at.node.range, &.{f.element.name});
                 return c.trap();
             },
             .isDefined, .isConstant => {
@@ -413,7 +427,7 @@ const Call = struct {
             .sqrt => {
                 if (try b.miscounted(1)) return c.trap();
                 const x = try b.first(.f64, false);
-                return if (c.type.isFloat()) b.un("sqrt", c.type, x) else b.unfit(c.type);
+                return if (c.type.isFloat() and c.type.unit() == null) b.un("sqrt", c.type, x) else b.unfit(c.type);
             },
             .reinterpret => {
                 const untyped = b.typeNeeded();
@@ -473,6 +487,8 @@ const Call = struct {
                     .two => |two| two,
                     .unfit => |t| return b.unfit(t),
                 };
+                // What two units make is for the operators to say.
+                if (two.type.unit() != null and (what == .mul or what == .div)) return b.unfit(two.type);
                 if (what == .eq or what == .ne) c.type = .i32;
                 return c.compute(switch (what) {
                     .add => .add,

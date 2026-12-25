@@ -1,5 +1,8 @@
 //! AssemblyScript's types: its numbers, and references to the instances of
-//! classes and to functions; and which goes where.
+//! classes and to functions; and which goes where. Beside them, Castle's own:
+//! a number with a unit (`f64<mm>`), which is that number in every way but
+//! that units must be the same, and a unit itself, which only stands between
+//! `<` and `>` (`units.zig`).
 //!
 //! Derived from AssemblyScript 0.28.21 (src/types.ts), Apache-2.0: see
 //! LICENSE-asc.txt and NOTICE.md.
@@ -8,11 +11,17 @@ const std = @import("std");
 const ir = @import("ir.zig");
 const Class = @import("class.zig").Class;
 const Signature = @import("class.zig").Signature;
+const Unit = @import("units.zig").Unit;
 
-/// What a reference is to. There is one of each, so that types are the same
+/// What a reference is to, or what a number has beside it. There is one of each, so that types are the same
 /// where their numbers are.
 pub const Ref = struct {
-    to: union(enum) { class: *Class, signature: *Signature },
+    to: union(enum) {
+        class: *Class,
+        signature: *Signature,
+        unit: Unit,
+        number: struct { plain: Type, unit: Type },
+    },
     /// As problems name it, and as names of instances have it; each also
     /// for where it may be null.
     names: Names,
@@ -46,10 +55,36 @@ pub const Type = enum(usize) {
         return @fromBackingInt(@intFromPtr(r));
     }
 
-    pub fn ref(t: Type) ?*const Ref {
+    fn made(t: Type) ?*const Ref {
         const n = @backingInt(t);
         if (n <= @backingInt(Type.f64)) return null;
         return @ptrFromInt(n & ~@as(usize, 1));
+    }
+    pub fn ref(t: Type) ?*const Ref {
+        const r = t.made() orelse return null;
+        return switch (r.to) {
+            .class, .signature => r,
+            .unit, .number => null,
+        };
+    }
+    /// Without its unit, if it has one.
+    pub fn plain(t: Type) Type {
+        const r = t.made() orelse return t;
+        return if (r.to == .number) r.to.number.plain else t;
+    }
+    /// A number's unit, a type of its own.
+    pub fn unit(t: Type) ?Type {
+        const r = t.made() orelse return null;
+        return if (r.to == .number) r.to.number.unit else null;
+    }
+    /// What it is as a unit; null: it is none.
+    pub fn asUnit(t: Type) ?*const Unit {
+        const r = t.made() orelse return null;
+        return if (r.to == .unit) &r.to.unit else null;
+    }
+    /// Both have the same, or neither has any.
+    pub fn sameUnit(a: Type, b: Type) bool {
+        return a.unit() == b.unit();
     }
     pub fn class(t: Type) ?*Class {
         const r = t.ref() orelse return null;
@@ -78,6 +113,7 @@ pub const Type = enum(usize) {
         return switch (r.to) {
             .class => |c| !c.unmanaged(),
             .signature => true,
+            .unit, .number => unreachable,
         };
     }
     pub fn isUnmanaged(t: Type) bool {
@@ -93,18 +129,18 @@ pub const Type = enum(usize) {
     }
 
     pub fn text(t: Type) []const u8 {
-        if (t.ref()) |r| return if (t.isNullable()) r.names.nullable else r.names.text;
+        if (t.made()) |r| return if (t.isNullable()) r.names.nullable else r.names.text;
         return if (t == .auto) "auto" else @tagName(t);
     }
     /// As in the name of what was made for it.
     pub fn key(t: Type) []const u8 {
-        if (t.ref()) |r| return if (t.isNullable()) r.names.nullable_key else r.names.key;
+        if (t.made()) |r| return if (t.isNullable()) r.names.nullable_key else r.names.key;
         return t.text();
     }
 
     /// What holds it in Wasm.
     pub fn val(t: Type) ir.Val {
-        return switch (t) {
+        return switch (t.plain()) {
             .i64, .u64 => .i64,
             .f32 => .f32,
             .f64 => .f64,
@@ -114,7 +150,7 @@ pub const Type = enum(usize) {
 
     /// In bits.
     pub fn size(t: Type) u8 {
-        return switch (t) {
+        return switch (t.plain()) {
             .void => 0,
             .bool => 1,
             .i8, .u8 => 8,
@@ -128,21 +164,21 @@ pub const Type = enum(usize) {
     }
 
     pub fn isFloat(t: Type) bool {
-        return t == .f32 or t == .f64;
+        return t.plain() == .f32 or t.plain() == .f64;
     }
     /// A number without a fraction, not a reference.
     pub fn isInteger(t: Type) bool {
-        return t.isWhole() and !t.isReference();
+        return t.isWhole() and !t.isReference() and t.asUnit() == null;
     }
     /// A number without a fraction, or a reference.
     pub fn isWhole(t: Type) bool {
         return t != .void and !t.isFloat();
     }
     pub fn isNumber(t: Type) bool {
-        return t != .void and !t.isReference();
+        return t != .void and !t.isReference() and t.asUnit() == null;
     }
     pub fn isSigned(t: Type) bool {
-        return switch (t) {
+        return switch (t.plain()) {
             .auto, .i8, .i16, .i32, .i64, .isize, .f32, .f64 => true,
             else => false,
         };
@@ -167,10 +203,11 @@ pub const Type = enum(usize) {
 
     /// What a bitwise operation is asked for where `t` is wanted.
     pub fn integer(t: Type) Type {
-        return switch (t) {
+        const n = t.plain();
+        return switch (n) {
             .bool, .f32, .void => .i32,
             .f64 => .i64,
-            else => if (t.isReference()) .usize else t,
+            else => if (n.isReference()) .usize else n,
         };
     }
     pub fn exceptVoid(t: Type) Type {
@@ -186,12 +223,12 @@ pub const Type = enum(usize) {
             if (t.signature()) |c| if (to.signature()) |d| return c.assignable(d, false);
             return false;
         }
-        if (to.isReference()) return false;
+        if (to.isReference() or !t.sameUnit(to)) return false;
         if (t.isInteger()) {
             if (to.isInteger()) return (!signs or t == .bool or t.isSigned() == to.isSigned()) and t.size() <= to.size();
             // As many bits as its fraction has.
-            if (to == .f32) return t.size() <= 23;
-            if (to == .f64) return t.size() <= 52;
+            if (to.plain() == .f32) return t.size() <= 23;
+            if (to.plain() == .f64) return t.size() <= 52;
         } else if (t.isFloat()) return to.isFloat() and t.size() <= to.size();
         return false;
     }
@@ -199,7 +236,7 @@ pub const Type = enum(usize) {
     /// The same, without conversion.
     pub fn strictlyAssignable(t: Type, to: Type) bool {
         if (t.isReference()) return t.assignable(to, false);
-        if (to.isReference()) return false;
+        if (to.isReference() or !t.sameUnit(to)) return false;
         if (t.isInteger()) return to.isInteger() and to.size() == t.size();
         return t.sameKind(to);
     }
@@ -207,7 +244,7 @@ pub const Type = enum(usize) {
     /// The same bits may be taken for the other.
     pub fn changeable(t: Type, to: Type) bool {
         if (t.isWhole() and to.isWhole()) return t.size() == to.size() and (t.size() >= 32 or t.isSigned() == to.isSigned());
-        return t.sameKind(to);
+        return t.plain().sameKind(to.plain());
     }
 
     /// Its class or one below it may stand where `to` is wanted.

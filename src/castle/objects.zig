@@ -347,7 +347,12 @@ fn finishChooser(c: *Converter, f: *Function) Error!void {
         way.* = .{ .id = k.id, .to = g };
         for (k.extenders.keys()) |x| {
             // Those that do not inherit it.
-            if (x.prototype.what.class.members.contains(program.nameOf(f.node.name))) continue;
+            if (f.element.version) {
+                const own = for (try c.p.resolver.standingFor(f)) |h| {
+                    if (h.element.class() == x) break true;
+                } else false;
+                if (own) continue;
+            } else if (x.prototype.what.class.members.contains(program.nameOf(f.node.name))) continue;
             const got = try latest.getOrPut(c.a, x);
             if (got.found_existing and got.value_ptr.*.extends(k)) continue;
             got.value_ptr.* = k;
@@ -989,7 +994,7 @@ fn toString(c: *Converter, x: *const Expr, t: Type, node: *const Node) E {
             c.type = string;
             return c.trap();
         }
-        if (!t.strictlyAssignable(s.this.?)) {
+        if (!t.plain().strictlyAssignable(s.this.?)) {
             if (!t.isNullable()) {
                 c.type = string;
                 return c.fail(.the_this_types_of_each_signature_are_incompatible, node.range, &.{});

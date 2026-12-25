@@ -87,7 +87,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8, out: *s
 
 fn kind(f: *const Gom.Field) []const u8 {
     return switch (f.holds) {
-        .quantity => |q| q,
+        .quantity => |u| u.symbol(),
         .number => |n| @tagName(n),
         else => "that",
     };

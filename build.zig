@@ -22,11 +22,16 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    // Its table of units.
+    const gom4z = b.dependency("gom4z", .{ .target = target, .optimize = optimize }).module("gom4z");
     const castle = b.addModule("castle", .{
         .root_source_file = b.path("src/castle/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "assemblyscript", .module = assemblyscript }},
+        .imports = &.{
+            .{ .name = "assemblyscript", .module = assemblyscript },
+            .{ .name = "gom4z", .module = gom4z },
+        },
     });
     const line = b.addModule("line", .{
         .root_source_file = b.path("src/line/root.zig"),
@@ -84,7 +89,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "wamr", .module = wamr },
             .{ .name = "castle", .module = castle },
             .{ .name = "assemblyscript", .module = assemblyscript },
-            .{ .name = "gom4z", .module = b.dependency("gom4z", .{ .target = target, .optimize = optimize }).module("gom4z") },
+            .{ .name = "gom4z", .module = gom4z },
         },
     });
     const app = b.createModule(.{
@@ -148,6 +153,7 @@ fn wamrModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .{ "WASM_ENABLE_REF_TYPES", "1" },       .{ "WASM_ENABLE_SIMD", "0" },
         .{ "WASM_ENABLE_SHARED_MEMORY", "1" },   .{ "WASM_ENABLE_MULTI_MODULE", "0" },
         .{ "WASM_ENABLE_MINI_LOADER", "0" },     .{ "WASM_ENABLE_SHRUNK_MEMORY", "1" },
+        .{ "WASM_ENABLE_LOAD_CUSTOM_SECTION", "1" },
         .{ "WASM_GLOBAL_HEAP_SIZE", "0" },
     };
     for (defs) |d| m.addCMacro(d[0], d[1]);

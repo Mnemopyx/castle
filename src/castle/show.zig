@@ -28,7 +28,7 @@ pub const To = struct {
 /// The value of type `t` at `at`.
 pub fn value(to: To, t: Type, at: u64, depth: u32) Writer.Error!void {
     const w = to.out;
-    switch (t) {
+    switch (t.plain()) {
         .auto, .void => {},
         .bool => try w.writeAll(if (to.read(u8, at) != 0) "true" else "false"),
         .i8 => try w.print("{d}", .{to.read(i8, at)}),

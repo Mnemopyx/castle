@@ -1,201 +1,137 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Castle's own: what `import … from "gom4z"` gives. The runes of classes
-// marked `@gom`, and numbers with units. What needs the host's gom4z is
-// asked of it (its module "gom").
+// marked `@gom`, and units of numbers. A unit is on a number's type only,
+// `f64<mm>`: what runs has the number and no more, and nothing converts it
+// unless told to. What a unit is worth comes from gom4z's own table.
 
 /** A parameter: state meant to be set from outside, within its limits. */
-// @ts-ignore: decorator
 @builtin export declare function $prop<T>(value: T, min?: T, max?: T): T;
 /** State: what depends on it follows when it changes. */
-// @ts-ignore: decorator
 @builtin export declare function $state<T>(value: T): T;
 /** Worked out from what it reads, when it is read and that has changed. */
-// @ts-ignore: decorator
 @builtin export declare function $derived<T>(value: T): T;
 
-/** gom4z's number for a unit. */
-type Unit = u32;
+// Units. `mm` is a type's unit in `f64<mm>`, and one millimetre in `60 * mm`.
+// Your own: `@unit const hand = 4 * inch;`.
 
-// @ts-ignore: decorator
-@external("gom", "convert") declare function convert(value: f64, from: Unit, to: Unit): f64;
-// @ts-ignore: decorator
-@external("gom", "multiply") declare function multiply(a: f64, x: Unit, b: f64, y: Unit): f64;
-// @ts-ignore: decorator
-@external("gom", "divide") declare function divide(a: f64, x: Unit, b: f64, y: Unit): f64;
-// @ts-ignore: decorator
-@external("gom", "unit") declare function lastUnit(): Unit;
+/** The unit of a number that has none: `Div<one, s>` is one of `1 / s`. */
+export type one = f64;
+/** The unit of a product. */
+export type Mul<U, V> = f64;
+/** The unit of a quotient. */
+export type Div<U, V> = f64;
 
-/** A number and its unit. It never changes; another is made. */
-export abstract class Quantity {
-  constructor(readonly value: f64, readonly unit: Unit) {}
-  /** Its number in the unit of `other`. */
-  protected like(other: Quantity): f64 {
-    return this.unit == other.unit ? this.value : convert(this.value, this.unit, other.unit);
-  }
-  toString(): string {
-    let text = this.value.toString();
-    if (text.endsWith(".0")) text = text.substring(0, text.length - 2);
-    const unit = symbol(this.unit);
-    return unit == "\u00b0" ? text + unit : text + " " + unit;
-  }
+/** Millimetre. */
+@unit export declare const mm: f64;
+/** Centimetre. */
+@unit export declare const cm: f64;
+/** Metre. */
+@unit export declare const m: f64;
+/** Kilometre. */
+@unit export declare const km: f64;
+/** Micrometre. */
+@unit export declare const um: f64;
+/** Inch. */
+@unit export declare const inch: f64;
+/** Foot. */
+@unit export declare const ft: f64;
+/** Yard. */
+@unit export declare const yd: f64;
+/** A thousandth of an inch. */
+@unit export declare const mil: f64;
+/** Point, 72 to the inch. */
+@unit export declare const pt: f64;
+/** Degree. */
+@unit export declare const deg: f64;
+/** Radian. */
+@unit export declare const rad: f64;
+/** A whole turn. */
+@unit export const turn = 360 * deg;
+/** Gram. */
+@unit export declare const g: f64;
+/** Kilogram. */
+@unit export declare const kg: f64;
+/** Second. */
+@unit export declare const s: f64;
+/** Minute. */
+@unit export declare const minute: f64;
+/** Hour. */
+@unit export declare const hour: f64;
+
+/** A length in millimetres. */
+export type Length = f64<mm>;
+/** An area in square millimetres. */
+export type Area = f64<Mul<mm, mm>>;
+/** A volume in cubic millimetres. */
+export type Volume = f64<Mul<Mul<mm, mm>, mm>>;
+/** An angle in degrees. */
+export type Angle = f64<deg>;
+
+// What may be asked of a type while compiling, so that only one branch of an
+// `if` is left. Each takes a unit, or a number that has one.
+
+/** Whether numbers of this type have a unit. */
+@builtin export declare function hasUnit<T>(): bool;
+/** Whether one can be converted to the other: both lengths, both angles. */
+@builtin export declare function sameKind<U, V>(): bool;
+/** What one of it is worth in metres, kilograms, seconds and radians. */
+@builtin export declare function scaleOf<U>(): f64;
+/** How it is written after a number: "mm²". */
+@builtin export declare function symbolOf<U>(): string;
+
+/** The same in another unit: `convert<inch>(w)`. */
+@inline export function convert<V, U>(x: f64<U>): f64<V> {
+  if (!sameKind<U, V>()) ERROR("These units measure different things, so neither can be converted to the other.");
+  // By the larger of the two over the smaller: an inch is 25.4 mm exactly.
+  return (scaleOf<U>() >= scaleOf<V>() ? (x as f64) * (scaleOf<U>() / scaleOf<V>()) : (x as f64) / (scaleOf<V>() / scaleOf<U>())) as f64<V>;
 }
 
-// @ts-ignore: decorator
-@external("gom", "symbol") declare function letter(unit: Unit, index: i32): i32;
-function symbol(unit: Unit): string {
-  let text = "";
-  for (let i = 0, x = 0; x = letter(unit, i); i++) text += String.fromCharCode(x);
-  return text;
-}
+// Operators. Both sides of the first eight have one unit; there is no
+// version for two, so that is a problem and not a conversion.
 
-// `*` and `/` where a quantity is on either side: the compiler picks one.
+@inline @operator("+") function plus<N, U>(x: N<U>, y: N<U>): N<U> { return ((x as N) + (y as N)) as N<U>; }
+@inline @operator("-") function minus<N, U>(x: N<U>, y: N<U>): N<U> { return ((x as N) - (y as N)) as N<U>; }
+@inline @operator("%") function rest<N, U>(x: N<U>, y: N<U>): N<U> { return ((x as N) % (y as N)) as N<U>; }
+@inline @operator("==") function equals<N, U>(x: N<U>, y: N<U>): bool { return (x as N) == (y as N); }
+@inline @operator("!=") function differs<N, U>(x: N<U>, y: N<U>): bool { return (x as N) != (y as N); }
+@inline @operator("<") function below<N, U>(x: N<U>, y: N<U>): bool { return (x as N) < (y as N); }
+@inline @operator("<=") function atMost<N, U>(x: N<U>, y: N<U>): bool { return (x as N) <= (y as N); }
+@inline @operator(">") function above<N, U>(x: N<U>, y: N<U>): bool { return (x as N) > (y as N); }
+@inline @operator(">=") function atLeast<N, U>(x: N<U>, y: N<U>): bool { return (x as N) >= (y as N); }
 
-function times<T extends Quantity>(k: f64, x: T): T { return instantiate<T>(k * x.value, x.unit); }
-function scaled<T extends Quantity>(x: T, k: f64): T { return instantiate<T>(x.value * k, x.unit); }
-function divided<T extends Quantity>(x: T, k: f64): T { return instantiate<T>(x.value / k, x.unit); }
-function ratio<T extends Quantity>(x: T, y: T): f64 {
-  return x.value / (x.unit == y.unit ? y.value : convert(y.value, y.unit, x.unit));
-}
-function product<T extends Quantity>(x: Quantity, y: Quantity): T {
-  const value = multiply(x.value, x.unit, y.value, y.unit);
-  return instantiate<T>(value, lastUnit());
-}
-function quotient<T extends Quantity>(x: Quantity, y: Quantity): T {
-  const value = divide(x.value, x.unit, y.value, y.unit);
-  return instantiate<T>(value, lastUnit());
-}
+@multi @inline @operator("*") function times<N, U>(x: N<U>, y: N): N<U> { return ((x as N) * y) as N<U>; }
+@multi @inline @operator("*") function times<N, U>(x: N, y: N<U>): N<U> { return (x * (y as N)) as N<U>; }
+@multi @inline @operator("*") function times<N, U, V>(x: N<U>, y: N<V>): N<Mul<U, V>> { return ((x as N) * (y as N)) as N<Mul<U, V>>; }
 
-export class Length extends Quantity {
-  /** Its number in a unit, as in `x.in(mm)`. */
-  in(unit: (value: f64) => Length): f64 { return this.like(unit(1)); }
-  // @ts-ignore: decorator
-  @operator("+") private plus(other: Length): Length { return new Length(this.value + other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator("-") private minus(other: Length): Length { return new Length(this.value - other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator.prefix("-") private negated(): Length { return new Length(-this.value, this.unit); }
-  // @ts-ignore: decorator
-  @operator("==") private static equals(a: Length | null, b: Length | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) == changetype<usize>(b);
-    return a!.value == b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("!=") private static differs(a: Length | null, b: Length | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) != changetype<usize>(b);
-    return a!.value != b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("<") private below(other: Length): bool { return this.value < other.like(this); }
-  // @ts-ignore: decorator
-  @operator("<=") private atMost(other: Length): bool { return this.value <= other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">") private above(other: Length): bool { return this.value > other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">=") private atLeast(other: Length): bool { return this.value >= other.like(this); }
-}
+@multi @inline @operator("/") function over<N, U>(x: N<U>, y: N): N<U> { return ((x as N) / y) as N<U>; }
+@multi @inline @operator("/") function over<N, U>(x: N, y: N<U>): N<Div<one, U>> { return (x / (y as N)) as N<Div<one, U>>; }
+@multi @inline @operator("/") function over<N, U>(x: N<U>, y: N<U>): N { return (x as N) / (y as N); }
+@multi @inline @operator("/") function over<N, U, V>(x: N<U>, y: N<V>): N<Div<U, V>> { return ((x as N) / (y as N)) as N<Div<U, V>>; }
 
-export class Area extends Quantity {
-  /** Its number in a unit of length's square, as in `x.in(mm)`. */
-  in(unit: (value: f64) => Length): f64 { const a = unit(1); return this.like(a * a); }
-  // @ts-ignore: decorator
-  @operator("+") private plus(other: Area): Area { return new Area(this.value + other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator("-") private minus(other: Area): Area { return new Area(this.value - other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator.prefix("-") private negated(): Area { return new Area(-this.value, this.unit); }
-  // @ts-ignore: decorator
-  @operator("==") private static equals(a: Area | null, b: Area | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) == changetype<usize>(b);
-    return a!.value == b!.like(a!);
+/** What `Math` does with numbers that have units. */
+namespace UnitMath {
+  @inline function inRadians<U>(x: f64<U>): f64 {
+    if (!sameKind<U, rad>()) { ERROR("This takes an angle."); return 0; }
+    return convert<rad>(x) as f64;
   }
-  // @ts-ignore: decorator
-  @operator("!=") private static differs(a: Area | null, b: Area | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) != changetype<usize>(b);
-    return a!.value != b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("<") private below(other: Area): bool { return this.value < other.like(this); }
-  // @ts-ignore: decorator
-  @operator("<=") private atMost(other: Area): bool { return this.value <= other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">") private above(other: Area): bool { return this.value > other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">=") private atLeast(other: Area): bool { return this.value >= other.like(this); }
+  @inline export function min<N, U>(x: N<U>, y: N<U>): N<U> { return plain_min<N>(x as N, y as N) as N<U>; }
+  @inline export function max<N, U>(x: N<U>, y: N<U>): N<U> { return plain_max<N>(x as N, y as N) as N<U>; }
+  @inline export function abs<N, U>(x: N<U>): N<U> { return plain_abs<N>(x as N) as N<U>; }
+  @inline export function floor<N, U>(x: N<U>): N<U> { return plain_floor<N>(x as N) as N<U>; }
+  @inline export function ceil<N, U>(x: N<U>): N<U> { return plain_ceil<N>(x as N) as N<U>; }
+  @inline export function trunc<N, U>(x: N<U>): N<U> { return plain_trunc<N>(x as N) as N<U>; }
+  @inline export function round<U>(x: f64<U>): f64<U> { return Math.round(x as f64) as f64<U>; }
+  @inline export function hypot<U>(x: f64<U>, y: f64<U>): f64<U> { return Math.hypot(x as f64, y as f64) as f64<U>; }
+  @inline export function sqrt<U>(x: f64<Mul<U, U>>): f64<U> { return Math.sqrt(x as f64) as f64<U>; }
+  @inline export function sin<U>(x: f64<U>): f64 { return Math.sin(inRadians(x)); }
+  @inline export function cos<U>(x: f64<U>): f64 { return Math.cos(inRadians(x)); }
+  @inline export function tan<U>(x: f64<U>): f64 { return Math.tan(inRadians(x)); }
+  @inline export function atan2<U>(y: f64<U>, x: f64<U>): f64<rad> { return Math.atan2(y as f64, x as f64) as f64<rad>; }
 }
-
-export class Volume extends Quantity {
-  /** Its number in a unit of length's cube, as in `x.in(mm)`. */
-  in(unit: (value: f64) => Length): f64 { const a = unit(1); return this.like(a * a * a); }
-  // @ts-ignore: decorator
-  @operator("+") private plus(other: Volume): Volume { return new Volume(this.value + other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator("-") private minus(other: Volume): Volume { return new Volume(this.value - other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator.prefix("-") private negated(): Volume { return new Volume(-this.value, this.unit); }
-  // @ts-ignore: decorator
-  @operator("==") private static equals(a: Volume | null, b: Volume | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) == changetype<usize>(b);
-    return a!.value == b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("!=") private static differs(a: Volume | null, b: Volume | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) != changetype<usize>(b);
-    return a!.value != b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("<") private below(other: Volume): bool { return this.value < other.like(this); }
-  // @ts-ignore: decorator
-  @operator("<=") private atMost(other: Volume): bool { return this.value <= other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">") private above(other: Volume): bool { return this.value > other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">=") private atLeast(other: Volume): bool { return this.value >= other.like(this); }
-}
-
-export class Angle extends Quantity {
-  /** Its number in a unit, as in `x.in(deg)`. */
-  in(unit: (value: f64) => Angle): f64 { return this.like(unit(1)); }
-  // @ts-ignore: decorator
-  @operator("+") private plus(other: Angle): Angle { return new Angle(this.value + other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator("-") private minus(other: Angle): Angle { return new Angle(this.value - other.like(this), this.unit); }
-  // @ts-ignore: decorator
-  @operator.prefix("-") private negated(): Angle { return new Angle(-this.value, this.unit); }
-  // @ts-ignore: decorator
-  @operator("==") private static equals(a: Angle | null, b: Angle | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) == changetype<usize>(b);
-    return a!.value == b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("!=") private static differs(a: Angle | null, b: Angle | null): bool {
-    if (!changetype<usize>(a) || !changetype<usize>(b)) return changetype<usize>(a) != changetype<usize>(b);
-    return a!.value != b!.like(a!);
-  }
-  // @ts-ignore: decorator
-  @operator("<") private below(other: Angle): bool { return this.value < other.like(this); }
-  // @ts-ignore: decorator
-  @operator("<=") private atMost(other: Angle): bool { return this.value <= other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">") private above(other: Angle): bool { return this.value > other.like(this); }
-  // @ts-ignore: decorator
-  @operator(">=") private atLeast(other: Angle): bool { return this.value >= other.like(this); }
-}
-
-/** Millimetres. */
-export function mm(value: f64): Length { return new Length(value, 1); }
-/** Centimetres. */
-export function cm(value: f64): Length { return new Length(value, 2); }
-/** Metres. */
-export function m(value: f64): Length { return new Length(value, 3); }
-/** Micrometres. */
-export function um(value: f64): Length { return new Length(value, 5); }
-/** Inches. */
-export function inch(value: f64): Length { return new Length(value, 6); }
-/** Feet. */
-export function ft(value: f64): Length { return new Length(value, 7); }
-/** Points, 72 to the inch. */
-export function pt(value: f64): Length { return new Length(value, 12); }
-/** Degrees. */
-export function deg(value: f64): Angle { return new Angle(value, 14); }
-/** Radians. */
-export function rad(value: f64): Angle { return new Angle(value, 15); }
+// Beside the namespace, whose own names hide them in it.
+@inline function plain_min<N>(x: N, y: N): N { return min<N>(x, y); }
+@inline function plain_max<N>(x: N, y: N): N { return max<N>(x, y); }
+@inline function plain_abs<N>(x: N): N { return abs<N>(x); }
+@inline function plain_floor<N>(x: N): N { return floor<N>(x); }
+@inline function plain_ceil<N>(x: N): N { return ceil<N>(x); }
+@inline function plain_trunc<N>(x: N): N { return trunc<N>(x); }

@@ -121,6 +121,14 @@ test "what is under the pointer" {
     try expectHover("import { area } from \"./shapes\";\nexport const a = ¦area(1, 2);", "function area(w: f64, h: f64): f64", "Of a rectangle.");
 }
 
+test "of several versions, the one that is called" {
+    const two = "/** Of one. */\n@multi function f(x: i32): i32 { return x; }\n/** Of text. */\n@multi function f(x: string): i32 { return x.length; }\n";
+    try expectHover(two ++ "¦f(\"a\");", "function f(x: string): i32", "Of text.");
+    try expectHover(two ++ "¦f(1);", "function f(x: i32): i32", "Of one.");
+    try expectUses(two ++ "f(1); ¦f(\"a\");\nf(\"b\");", &.{ 4, 5, 6 });
+    try expectHover("import { mm } from \"gom4z\";\nconst ¦w = 60 * mm;", "const w: f64<mm>", "");
+}
+
 test "where names are used" {
     try expectUses("export function f(a: i32): i32 {\n  let b = a;\n  { let b = 2; ¦b++; }\n  return b;\n}", &.{ 3, 3 });
     try expectUses("export function f(a: i32): i32 {\n  let b = a;\n  { let b = 2; b++; }\n  return ¦b;\n}", &.{ 2, 4 });

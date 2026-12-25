@@ -7,6 +7,8 @@ const wamr = @import("wamr.zig");
 const env = @import("env.zig");
 const castle = @import("castle");
 const gom_host = @import("gom_host.zig");
+const gom4z = @import("gom4z");
+const calls = @import("calls.zig");
 const Writer = std.Io.Writer;
 
 pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
@@ -31,15 +33,25 @@ pub const Running = struct {
     /// `world` and `gom` are.
     made: bool = false,
     outer_gom: ?*gom_host.Gom,
+    /// What its module says of its functions' units.
+    types: calls.Types = .{},
+    /// `types`, and names of functions looked for.
+    arena: std.heap.ArenaAllocator,
 
     /// Runs what `compile` made, writing to `out`; null: it stopped, and
     /// why is told there.
     pub fn start(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, out: *Writer) Error!?*Running {
+        return startWith(gpa, io, wasm, of, &.{}, out);
+    }
+
+    /// `given`: the caller's functions, by which those the program imports
+    /// are checked: it is not run where they differ in a unit.
+    pub fn startWith(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, given: []const calls.Given, out: *Writer) Error!?*Running {
         if (!wamr.start()) return error.NoEngine;
         if (!env.register() or !gom_host.register()) return error.NoEngine;
         const r = try gpa.create(Running);
         // WAMR keeps the bytes, and writes in them.
-        r.* = .{ .gpa = gpa, .bytes = &.{}, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current };
+        r.* = .{ .gpa = gpa, .bytes = &.{}, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current, .arena = .init(gpa) };
         env.current = &r.call;
         errdefer r.end();
         r.bytes = try gpa.dupe(u8, wasm);
@@ -56,6 +68,17 @@ pub const Running = struct {
             r.end();
             return null;
         };
+        r.types = calls.Types.of(r.arena.allocator(), r.module) catch |e| {
+            if (e == error.OutOfMemory) return error.OutOfMemory;
+            try out.print("Not run: its functions' units are not known ({t})\n", .{e});
+            r.end();
+            return null;
+        };
+        if (r.types.refused(given)) |x| {
+            try out.print("Not run: it takes {s}.{s} to be {f}, and it is {f}\n", .{ x.wanted.module, x.wanted.name, x.wanted.signature, x.given });
+            r.end();
+            return null;
+        }
         // The statements are the module's start: an instance has run them.
         r.world.txns.begin();
         r.inst = c.wasm_runtime_instantiate(r.module, stack, 0, &why, why.len);
@@ -69,6 +92,17 @@ pub const Running = struct {
         r.env = c.wasm_runtime_create_exec_env(r.inst, stack) orelse return error.NoEngine;
         r.gom.env = r.env;
         return r;
+    }
+
+    /// The function it exports as `name`; `args`: of several versions, the
+    /// one that takes just these units. Kept until it is ended.
+    pub fn function(r: *Running, name: []const u8, args: []const gom4z.units.Unit) calls.Error!calls.Function {
+        return calls.function(r, name, args);
+    }
+    /// The same, as `F`: `fn (Mm, Mm) Mm2`, of `gom4z.units.Number`s.
+    /// Nothing is checked when it is called.
+    pub fn typed(r: *Running, comptime F: type, name: []const u8) calls.Error!calls.Typed(F) {
+        return calls.typed(r, F, name);
     }
 
     /// Tells why a call into the program did not end, and lets it go on.
@@ -86,6 +120,7 @@ pub const Running = struct {
         if (r.env != null) c.wasm_runtime_destroy_exec_env(r.env);
         if (r.inst != null) c.wasm_runtime_deinstantiate(r.inst);
         if (r.module != null) c.wasm_runtime_unload(r.module);
+        r.arena.deinit();
         r.gpa.free(r.bytes);
         env.current = r.outer;
         gom_host.current = r.outer_gom;

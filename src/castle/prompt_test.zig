@@ -138,6 +138,37 @@ test "a name declared again, one declared later" {
     );
 }
 
+test "versions said one after another" {
+    try expect(
+        \\> class V { constructor(public x: f64) {} }
+        \\> @multi function f(x: i32): string { return "i32"; }
+        \\> f(1)
+        \\"i32"
+        \\> f("a")
+        \\  f("a")
+        \\    ^^^
+        \\Type '~lib/string/String' is not assignable to type 'i32'.
+        \\> @multi function f(x: string): string { return "string"; }
+        \\> f("a") + f(1)
+        \\"stringi32"
+        \\> function g(): string { return f(2); }
+        \\> g()
+        \\"i32"
+        \\> @multi function f(x: i32): string { return "i32 again"; }
+        \\> f("a") + g()
+        \\"stringi32 again"
+        \\> @operator("+") function plus(a: V, b: V): V { return new V(a.x + b.x); }
+        \\> const v = new V(2)
+        \\> (v + v).x
+        \\4.0
+        \\> @operator("+") function plus(a: V, b: V): V { return new V(a.x + b.x + 1); }
+        \\> (v + v).x
+        \\5.0
+        \\> f(1)
+        \\"i32 again"
+    );
+}
+
 test "a method answered by a class declared later" {
     try expect(
         \\> abstract class Shape { abstract area(): f64; text(): string { return this.area().toString(); } }

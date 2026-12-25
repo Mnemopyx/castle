@@ -3,6 +3,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ir = @import("ir.zig");
+const crossing = @import("crossing.zig");
 
 const Out = std.ArrayList(u8);
 
@@ -458,6 +459,12 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
             try bytes(&s, a, d.bytes);
         }
         try section(&o, a, 11, s.items);
+    }
+    if (p.units.len > 0) {
+        s = .empty;
+        try bytes(&s, a, crossing.section);
+        try s.appendSlice(a, p.units);
+        try section(&o, a, 0, s.items);
     }
     return o.items;
 }

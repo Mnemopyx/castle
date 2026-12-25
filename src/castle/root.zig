@@ -36,6 +36,9 @@ pub const Problem = @import("compile.zig").Problem;
 pub const Reader = @import("compile.zig").Reader;
 pub const Note = @import("compile.zig").Note;
 /// What a program's classes marked `@gom` are.
+pub const Unit = @import("units.zig").Unit;
+/// The section of a module that says its functions' units.
+pub const types_section = @import("crossing.zig").section;
 pub const Description = @import("gom.zig").Description;
 
 /// What a source says about itself, for editors.

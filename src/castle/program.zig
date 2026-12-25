@@ -59,6 +59,12 @@ pub const Decorator = enum {
     builtin,
     lazy,
     unsafe,
+    // Castle's own, which asc does not know and so ignores. Where they mean
+    // nothing they are ignored here too.
+    /// One of several versions of a function (`dispatch.zig`).
+    multi,
+    /// A unit of numbers (`units.zig`).
+    unit,
 
     /// Which one `name` is; null for one asc does not know, which means
     /// nothing.
@@ -110,6 +116,8 @@ pub const Element = struct {
     decorator_nodes: []const *Node = &.{},
     /// Given by a `module` statement above it.
     module_name: ?[]const u8 = null,
+    /// Marked `@multi`: its name alone does not say which it is.
+    version: bool = false,
     what: What,
 
     pub const What = union(enum) {
@@ -120,6 +128,8 @@ pub const Element = struct {
         global: Global,
         alias: Alias,
         function: Prototype,
+        /// Versions of one function, marked `@multi`.
+        multi: *Multi,
         property: PropertyPrototype,
         class: ClassPrototype,
         /// A class made for its type arguments.
@@ -202,6 +212,22 @@ pub const Prototype = struct {
     }
 };
 
+/// What a name marked `@multi` stands for.
+pub const Multi = struct {
+    /// The version it was made for, or, in a class, that as the class has it.
+    own: ?*Element = null,
+    /// Others of the name; `older`: hidden by one here that takes the same
+    /// types, as a class's by one below, and at a prompt by a later one.
+    others: std.ArrayList(struct { e: *Element, older: bool }) = .empty,
+    /// A method: as each class has it.
+    bound: std.AutoHashMapUnmanaged(*const Class, *Element) = .empty,
+
+    /// The version there is, if it is one.
+    pub fn only(m: *const Multi) ?*Element {
+        return if (m.others.items.len == 0) m.own else null;
+    }
+};
+
 /// A function as made for given type arguments.
 pub const Function = struct {
     node: *const Node.Function,
@@ -230,6 +256,8 @@ pub const Function = struct {
     object: ?u32 = null,
     /// Functions in it without a name so far.
     anonymous: u32 = 0,
+    /// The call it was last made part of, or first made for.
+    asked: ?struct { file: *File, node: *const Node } = null,
 
     pub fn callee(f: *const Function) ir.Callee {
         return if (f.imported) .{ .host = f.index.? } else .{ .func = f.index.? };
@@ -279,6 +307,8 @@ pub const ClassPrototype = struct {
     constructor: ?*Element = null,
     operators: std.AutoArrayHashMapUnmanaged(Operator, *Element) = .empty,
     instances: std.StringArrayHashMapUnmanaged(*Class) = .empty,
+    /// Operators marked `@multi`.
+    versions: std.ArrayList(OperatorOf) = .empty,
     /// Marked `@gom` (`gom.zig`).
     gom: bool = false,
     /// It says nothing of what it extends.
@@ -289,6 +319,8 @@ pub const ClassPrototype = struct {
         return t.len > 0;
     }
 };
+
+pub const OperatorOf = struct { op: Operator, e: *Element };
 
 pub const Enum = struct { state: enum { new, done } = .new };
 pub const EnumValue = struct {
@@ -311,6 +343,8 @@ pub const Global = struct {
     index: u32 = undefined,
     /// It has no place in the module: this stands where its name does.
     value: ?ir.Expr = null,
+    /// Marked `@unit`: one of it.
+    unit: bool = false,
 };
 
 pub const Alias = struct {
@@ -320,6 +354,8 @@ pub const Alias = struct {
     type: ?Type = null,
     /// One worked out from what it is given.
     own: ?Own = null,
+    /// It is a unit, or makes one of two (`units.zig`).
+    unit: ?union(enum) { one, mul, div, declared: *Element } = null,
 
     pub const Own = enum { native, indexof, valueof, returnof, nonnull };
 };
@@ -340,6 +376,8 @@ pub const File = struct {
     stars: std.ArrayList(*File) = .empty,
     /// `import * as` this file.
     spaces: std.ArrayList(*Element) = .empty,
+    /// Functions outside classes marked `@operator`.
+    operators: std.ArrayList(OperatorOf) = .empty,
     compiled: bool = false,
     /// For the statements at its top.
     flow: flows.Flow = undefined,
@@ -434,6 +472,11 @@ pub const Program = struct {
     whole: bool = true,
     /// Castle's own "gom4z", where the program imports it (`gom.zig`).
     gom: ?*File = null,
+    /// It has versions of functions, or operators outside classes. In one
+    /// that has not, nothing looks for them.
+    extended: bool = false,
+    /// Something is being tried: nothing is reported.
+    muted: u32 = 0,
     files: std.StringArrayHashMapUnmanaged(*File) = .empty,
     /// What may be used in every file.
     globals: std.StringHashMapUnmanaged(*Element) = .empty,
@@ -454,6 +497,7 @@ pub const Program = struct {
     }
 
     pub fn report(p: *Program, file: *const File, code: Code, range: Range, args: []const []const u8) Error!void {
+        if (p.muted > 0) return;
         const at: as.Problem = .{
             .code = code,
             .start = range.start,
@@ -638,6 +682,13 @@ pub const Program = struct {
             };
             if (f.element.members.get("v128")) |e| e.shadow = try p.missingElement("v128");
         };
+        if (p.gom) |f| for ([_][]const u8{ "one", "Mul", "Div" }, 0..) |name, i| if (f.element.members.get(name)) |e| {
+            e.what.alias.unit = switch (i) {
+                0 => .one,
+                1 => .mul,
+                else => .div,
+            };
+        };
         for (p.star_exports.items) |s| {
             const f = try p.found(s.path) orelse {
                 try p.report(s.file, .file_not_found, s.node.range, &.{s.node.data.string});
@@ -711,6 +762,9 @@ pub const Program = struct {
                 .external_js = flags.ambient,
                 .@"inline" = !flags.ambient,
                 .lazy = !flags.ambient and (p.file.library or flags.@"export"),
+                .multi = true,
+                .operator = parent.what == .file,
+                .operator_prefix = parent.what == .file,
             }),
             .namespace, .interface => .initOne(.global),
             .type => .empty,
@@ -724,7 +778,12 @@ pub const Program = struct {
             .@"enum" => .{ .@"enum" = .{} },
             else => .namespace,
         });
-        if (!try p.put(parent, e.name, e, null)) return;
+        if (node.data == .function and parent.what == .file) for (decorators) |d| if (try p.operatorOf(d)) |op| {
+            p.extended = true;
+            try p.file.operators.append(p.a, .{ .op = op, .e = e });
+            e.what.function.operator = op;
+        };
+        if (!try p.put(parent, e.name, try p.versioned(e), null)) return;
         const kept = parent.member(e.name).?;
         try p.by_node.put(p.a, node, kept);
         switch (node.data) {
@@ -770,6 +829,46 @@ pub const Program = struct {
         const o = try p.a.create(std.AutoArrayHashMapUnmanaged(*Element, void));
         o.* = .empty;
         return .{ .node = node, .overrides = o };
+    }
+
+    /// `e` among the versions of its name, if it is marked `@multi`.
+    fn versioned(p: *Program, e: *Element) Error!*Element {
+        if (!e.decorators.contains(.multi)) return e;
+        p.extended = true;
+        e.version = true;
+        return p.versions(e, e);
+    }
+
+    /// As many versions as will be added, `own` the first. `like`: what it
+    /// is as an element.
+    pub fn versions(p: *Program, like: *const Element, own: ?*Element) Error!*Element {
+        const m = try p.a.create(Multi);
+        m.* = .{ .own = own };
+        const w = try p.a.create(Element);
+        w.* = like.*;
+        w.version = false;
+        w.what = .{ .multi = m };
+        return w;
+    }
+
+    /// What `@operator` and its kin, among others, say; null: this is none
+    /// of them, or is wrong, reported.
+    fn operatorOf(p: *Program, d: *const Node) Error!?Operator {
+        const kind: Operator.Decorated = switch (Decorator.of(d.data.decorator.name) orelse return null) {
+            .operator => .binary,
+            .operator_prefix => .prefix,
+            .operator_postfix => .postfix,
+            else => return null,
+        };
+        const args = d.data.decorator.arguments orelse &.{};
+        if (args.len != 1) {
+            try p.report(p.file, .expected_arguments_but_got, d.range, &.{ "1", try std.fmt.allocPrint(p.a, "{d}", .{args.len}) });
+        } else if (args[0].data != .string) {
+            try p.report(p.file, .string_literal_expected, args[0].range, &.{});
+        } else if (Operator.of(kind, args[0].data.string)) |op| {
+            return op;
+        } else try p.report(p.file, .is_not_a_valid_operator, args[0].range, &.{args[0].data.string});
+        return null;
     }
 
     // Classes
@@ -919,30 +1018,25 @@ pub const Program = struct {
             .operator_postfix = plain,
             .external = of.flags.ambient,
             .builtin = p.file.library,
+            .multi = f.name.data != .constructor and !f.flags.abstract and !of.what.class.interface,
         }), .{ .function = try p.prototype(f) });
-        if (!(if (f.flags.static) try p.put(of, e.name, e, null) else try p.putInstance(of, e))) return null;
-        for (f.decorators) |d| {
-            const kind: Operator.Decorated = switch (Decorator.of(d.data.decorator.name) orelse continue) {
-                .operator => .binary,
-                .operator_prefix => .prefix,
-                .operator_postfix => .postfix,
-                else => continue,
-            };
-            const args = d.data.decorator.arguments orelse &.{};
-            if (args.len != 1) {
-                try p.report(p.file, .expected_arguments_but_got, d.range, &.{ "1", try std.fmt.allocPrint(p.a, "{d}", .{args.len}) });
-            } else if (args[0].data != .string) {
-                try p.report(p.file, .string_literal_expected, args[0].range, &.{});
-            } else if (Operator.of(kind, args[0].data.string)) |op| {
-                const got = try of.what.class.operators.getOrPut(p.a, op);
-                if (got.found_existing) {
-                    try p.report(p.file, .duplicate_function_implementation, args[0].range, &.{});
-                } else {
-                    got.value_ptr.* = e;
-                    e.what.function.operator = op;
-                }
-            } else try p.report(p.file, .is_not_a_valid_operator, args[0].range, &.{args[0].data.string});
-        }
+        const named = try p.versioned(e);
+        if (!(if (f.flags.static) try p.put(of, e.name, named, null) else try p.putInstance(of, named))) return null;
+        for (f.decorators) |d| if (try p.operatorOf(d)) |op| {
+            const at = d.data.decorator.arguments.?[0];
+            if (e.version and !op.indexes()) {
+                if (of.what.class.operators.contains(op)) try p.report(p.file, .duplicate_function_implementation, at.range, &.{});
+                try of.what.class.versions.append(p.a, .{ .op = op, .e = e });
+                e.what.function.operator = op;
+                continue;
+            }
+            const got = try of.what.class.operators.getOrPut(p.a, op);
+            const second = got.found_existing or for (of.what.class.versions.items) |v| {
+                if (v.op == op) break true;
+            } else false;
+            if (!got.found_existing) got.value_ptr.* = e;
+            if (second) try p.report(p.file, .duplicate_function_implementation, at.range, &.{}) else e.what.function.operator = op;
+        };
         return e;
     }
 
@@ -971,6 +1065,11 @@ pub const Program = struct {
     fn putInstance(p: *Program, of: *Element, e: *Element) Error!bool {
         const got = try of.what.class.members.getOrPut(p.a, e.name);
         if (got.found_existing) {
+            const old = got.value_ptr.*;
+            if (old.what == .multi and e.what == .multi) {
+                try old.what.multi.others.append(p.a, .{ .e = e, .older = false });
+                return true;
+            }
             // Never two that go together: neither is a namespace or type.
             try p.report(p.file, .duplicate_identifier, e.node.?.range, &.{nameOf(e.node.?)});
             return false;
@@ -1056,6 +1155,10 @@ pub const Program = struct {
                 return p.report(m.file, .cannot_override_generic_method_with_a_non_generic_method_or_vice_versa, at, &.{m.name});
             if (!alike) try p.report(m.file, .overload_signatures_must_all_be_public_private_or_protected, at, &.{});
             try p.standsFor(m, old);
+        } else if (m.what == .multi and old.what == .multi) {
+            // Which of them do is known once their types are.
+            const dispatch = @import("dispatch.zig");
+            for (try dispatch.versionsOf(p.a, m)) |x| for (try dispatch.versionsOf(p.a, old)) |y| try p.standsFor(x.e, y.e);
         } else if (m.what == .property and old.what == .property) {
             const x = m.what.property;
             const y = old.what.property;
@@ -1098,12 +1201,19 @@ pub const Program = struct {
                 .external = x.flags.ambient,
                 .@"inline" = x.flags.@"const",
                 .builtin = p.file.library,
+                .unit = x.flags.@"const" and p.gom != null,
             }), .{ .global = .{
                 .type_node = x.type,
                 .initializer = x.initializer,
                 .constant = x.flags.@"const",
                 .ambient = x.flags.ambient,
             } });
+            if (e.decorators.contains(.unit)) {
+                e.what.global.unit = true;
+                e.shadow = try p.typeElement(e.name, .{ .unit = .{ .declared = e } });
+                e.shadow.?.node = e.node;
+                e.shadow.?.file = e.file;
+            }
             if (try p.put(parent, e.name, e, null)) try p.by_node.put(p.a, d, parent.member(e.name).?);
         }
     }
@@ -1113,6 +1223,7 @@ pub const Program = struct {
         for (nodes) |n| {
             const name = n.data.decorator.name;
             const one = Decorator.of(name) orelse continue;
+            if ((one == .multi or one == .unit) and (!valid.contains(one) or all.contains(one))) continue;
             if (!valid.contains(one)) {
                 try p.report(p.file, .decorator_is_not_valid_here, n.range, &.{p.file.tree.?.source[name.range.start..name.range.end]});
             } else if (all.contains(one)) {
@@ -1128,7 +1239,14 @@ pub const Program = struct {
     fn put(p: *Program, to: *Element, name: []const u8, new: *Element, import: ?*const Node) Error!bool {
         var e = new;
         if (to.what == .file and e.decorators.contains(.global)) e = try p.ensureGlobal(name, e);
-        if (to.members.get(name)) |old| if (old.parent == to) {
+        if (to.members.get(name)) |old| if (old != e and old.parent != to and old.what == .multi and e.what == .multi) {
+            // Imported from two files, or from one and declared here too.
+            const all = if (e.parent == to) e else try p.versions(e, null);
+            all.parent = to;
+            if (all != e) try all.what.multi.others.append(p.a, .{ .e = e, .older = false });
+            try all.what.multi.others.append(p.a, .{ .e = old, .older = false });
+            e = all;
+        } else if (old.parent == to) {
             e = try p.merged(old, e) orelse {
                 const at = import orelse e.node.?;
                 try p.report(p.file, .duplicate_identifier, at.range, &.{at.data.identifier.text});
@@ -1146,7 +1264,14 @@ pub const Program = struct {
 
     /// Two declarations of one name as one; null: they do not go together.
     fn merged(p: *Program, old: *Element, new: *Element) Error!?*Element {
+        if (old == new) return old;
         if (new.members.count() > 0) return null;
+        if (old.what == .multi and new.what == .multi) {
+            if (old.exported != new.exported and old.parent == new.parent)
+                try p.report(old.file, .individual_declarations_in_merged_declaration_must_be_all_exported_or_all_local, old.node.?.range, &.{old.name});
+            try old.what.multi.others.append(p.a, .{ .e = new, .older = false });
+            return old;
+        }
         const Kind = enum { function, namespace, type, global, class, none };
         const kindOf = struct {
             fn f(e: *const Element) Kind {
@@ -1201,7 +1326,7 @@ pub const Program = struct {
 
     fn exportAs(p: *Program, file: *File, name: []const u8, e: *Element) Error!void {
         try file.exports.put(p.a, name, e);
-        if (file.library and std.mem.indexOfScalar(u8, file.path["~lib/".len..], '/') == null and !p.globals.contains(name))
+        if (file.library and file != p.gom and std.mem.indexOfScalar(u8, file.path["~lib/".len..], '/') == null and !p.globals.contains(name))
             try p.globals.put(p.a, name, e);
         for (file.spaces.items) |s| _ = try p.put(s, name, e, null);
     }
@@ -1297,6 +1422,10 @@ pub const Program = struct {
             .property => |x| {
                 if (x.getter) |g| mark(g);
                 if (x.setter) |g| mark(g);
+            },
+            .multi => |x| {
+                if (x.own) |o| mark(o);
+                for (x.others.items) |o| mark(o.e);
             },
             else => {},
         }

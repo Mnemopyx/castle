@@ -340,6 +340,8 @@ pub const Program = struct {
     data: []const Data = &.{},
     /// What `call_indirect` calls by number, from 1 on.
     table: []const Callee = &.{},
+    /// What `castle.types` says (`crossing.zig`); empty: there is none.
+    units: []const u8 = "",
 
     pub const Name = struct { module: []const u8, name: []const u8 };
     pub const Host = struct { from: Name, params: []const Val, result: ?Val };

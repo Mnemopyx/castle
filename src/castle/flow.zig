@@ -435,7 +435,7 @@ pub const Flow = struct {
                 .i32_extend16_s => t.size() < @as(u8, if (t.isSigned()) 16 else 32),
                 else => true,
             },
-            .i32 => |v| switch (t) {
+            .i32 => |v| switch (t.plain()) {
                 .bool => v & ~@as(i32, 1) != 0,
                 .i8 => v != @as(i8, @truncate(v)),
                 .i16 => v != @as(i16, @truncate(v)),

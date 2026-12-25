@@ -49,6 +49,11 @@ pub const Operator = enum {
     postfix_increment,
     postfix_decrement,
 
+    /// Of `x[i]`.
+    pub fn indexes(op: Operator) bool {
+        return @backingInt(op) <= @backingInt(Operator.@"{}=");
+    }
+
     pub fn binary(op: as.Kind) ?Operator {
         return switch (op) {
             .@"+", .@"+=" => .@"+",

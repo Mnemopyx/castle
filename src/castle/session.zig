@@ -173,6 +173,8 @@ const Made = struct {
     /// The same before the last statement.
     names_before: program.Members = .empty,
     count: usize = 0,
+    /// The last statement's.
+    last: *File = undefined,
     /// The function that does what the last statement says.
     run: u32 = undefined,
     /// The type of its value.
@@ -214,12 +216,22 @@ const Made = struct {
         c.data = .empty;
         const file = try p.parse(try std.fmt.allocPrint(a, "{d}", .{s.count}), text);
         file.element.outer = &s.names;
+        s.last = file;
         try p.readImports(file);
         if (p.problems.items.len > 0) return false;
         try p.link(from);
         s.names_before = try s.names.clone(a);
         if (try s.changes(file)) try s.retire();
-        for (file.element.members.keys(), file.element.members.values()) |name, e| try s.names.put(a, name, e);
+        for (file.element.members.keys(), file.element.members.values()) |name, *e| {
+            // More versions of what is there: those that take the same hide
+            // the earlier ones.
+            if (e.*.what == .multi) if (s.names.get(name)) |old| if (old.what == .multi) {
+                const all = try p.versions(e.*, null);
+                try all.what.multi.others.appendSlice(a, &.{ .{ .e = e.*, .older = false }, .{ .e = old, .older = true } });
+                e.* = all;
+            };
+            try s.names.put(a, name, e.*);
+        }
 
         var code: ir.Make.List = .empty;
         c.file = file;
@@ -261,6 +273,7 @@ const Made = struct {
     /// Whether what is compiled may no longer be right with what `file`
     /// declares.
     fn changes(s: *Made, file: *const File) Error!bool {
+        if (file.operators.items.len > 0) return true;
         for (file.element.members.keys(), file.element.members.values()) |name, e| {
             if (e.what == .class) return true;
             if (s.names.contains(name) or s.p.globals.contains(name)) return true;
@@ -296,12 +309,23 @@ const Made = struct {
     fn renew(in: *const Element) void {
         for (in.members.values()) |e| {
             if (e.parent != in) continue;
-            if (e.what == .function) e.what.function.instances = .empty else if (e.what == .namespace) renew(e);
+            switch (e.what) {
+                .function => |*f| f.instances = .empty,
+                .multi => |m| {
+                    if (m.own) |o| o.what.function.instances = .empty;
+                    for (m.others.items) |o| if (o.e.what == .multi) if (o.e.what.multi.own) |own| {
+                        own.what.function.instances = .empty;
+                    };
+                },
+                .namespace => renew(e),
+                else => {},
+            }
         }
     }
 
     fn forget(s: *Made) Error!void {
         s.names = s.names_before;
+        s.last.operators = .empty;
         s.value = null;
     }
 

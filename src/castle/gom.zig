@@ -11,9 +11,9 @@
 //! holds nothing. What a `$derived` is worked out by is a function the host
 //! calls, exported as `gom:derive:<number>`.
 //!
-//! Quantities (`Length`) are AssemblyScript's own classes, in `gom4z.ts`;
-//! only `*` and `/` need the compiler, as asc's operators take one type on
-//! their right.
+//! A field with a unit (`f64<mm>`) is a quantity there, a number and the unit
+//! it was given in; the program reads and writes the number in the unit it
+//! is declared with.
 
 const std = @import("std");
 const as = @import("assemblyscript");
@@ -22,6 +22,7 @@ const program = @import("program.zig");
 const convert = @import("convert.zig");
 const objects = @import("objects.zig");
 const types = @import("types.zig");
+const Unit = @import("units.zig").Unit;
 const Converter = convert.Converter;
 const Program = program.Program;
 const Element = program.Element;
@@ -30,7 +31,6 @@ const Property = program.Property;
 const Class = @import("class.zig").Class;
 const Type = types.Type;
 const Node = as.Node;
-const Kind = as.Kind;
 const Expr = ir.Expr;
 const E = ir.Make.E;
 const Error = std.mem.Allocator.Error;
@@ -63,8 +63,8 @@ pub const Description = struct {
     pub const Number = enum { bool, i8, u8, i16, u16, i32, u32, i64, u64, f32, f64 };
     pub const Holds = union(enum) {
         number: Number,
-        /// A quantity, by its name in gom4z: "Length".
-        quantity: []const u8,
+        /// A quantity: an f64 in this unit.
+        quantity: *const Unit,
         /// One of the classes, or null.
         ref: u32,
         /// Any other object of the program's, by its address, or null.
@@ -110,6 +110,42 @@ fn roleOf(c: *const Converter, x: *const Property) Description.Role {
 /// A rune where none can be.
 pub fn misplaced(c: *Converter, node: *const Node, name: []const u8) E {
     return c.fail(.gom_rune_misplaced, node.range, &.{name});
+}
+
+/// What a program may ask of a type while compiling; null: `name` is none.
+pub fn ask(c: *Converter, node: *const Node, name: []const u8) Error!?*const Expr {
+    const m = c.m;
+    const what = std.meta.stringToEnum(enum { hasUnit, sameKind, scaleOf, symbolOf }, name) orelse return null;
+    const s = node.data.call;
+    c.type = switch (what) {
+        .hasUnit, .sameKind => .bool,
+        .scaleOf => .f64,
+        .symbolOf => try c.p.resolver.string(),
+    };
+    const t = c.type;
+    const n: usize = if (what == .sameKind) 2 else 1;
+    const given = s.type_arguments orelse &.{};
+    if (given.len != n or s.arguments.len > 0) return try c.fail(
+        if (given.len != n) .expected_type_arguments_but_got else .expected_arguments_but_got,
+        node.range,
+        &.{ try c.count(if (given.len != n) n else 0), try c.count(if (given.len != n) given.len else s.arguments.len) },
+    );
+    var units: [2]Unit = undefined;
+    for (given, units[0..n]) |x, *u| {
+        const of = try c.p.resolver.anyType(x, c.flow, c.flow.source.scope, c.flow.source.given, true) orelse return try c.trap();
+        u.* = (of.asUnit() orelse if (of.unit()) |own| own.asUnit().? else &Unit{ .factors = &.{} }).*;
+    }
+    const u = units[0];
+    switch (what) {
+        .hasUnit => return try m.int(@intFromBool(u.factors.len > 0)),
+        .sameKind => return try m.int(@intFromBool(u.dim().eql(units[1].dim()))),
+        .scaleOf => return try m.num(u.size()),
+        .symbolOf => {
+            const x = try objects.staticString(c, try u.symbol(c.a));
+            c.type = t;
+            return x;
+        },
+    }
 }
 
 pub fn isDerived(c: *const Converter, x: *const Property) bool {
@@ -170,13 +206,6 @@ fn fieldIndex(c: *Converter, x: *Property) Error!u32 {
     return @intCast(c.gom.fields.getIndex(x).?);
 }
 
-/// A quantity's class, not `Quantity` itself.
-pub fn quantity(p: *const Program, t: Type) ?*Class {
-    const lib = p.gom orelse return null;
-    const k = t.class() orelse return null;
-    return if (k.prototype.file == lib and !k.prototype.flags.abstract) k else null;
-}
-
 /// The host makes its half of a new object of `k`.
 pub fn allocated(c: *Converter, k: *Class, this: *const Expr) E {
     return c.m.call(try import(c, "made", &.{ .i32, .i32 }, null), &.{ this, try c.m.int(@intCast(try classIndex(c, k))) });
@@ -188,18 +217,6 @@ pub fn access(c: *Converter, f: *Function, x: *Property) E {
     const t = x.type;
     const n = try m.int(@intCast(try fieldIndex(c, x)));
     const this = try m.get(0);
-    if (quantity(c.p, t)) |q| if (!t.isNullable()) {
-        const value = q.field("value").?.offset.?;
-        const unit = q.field("unit").?.offset.?;
-        if (!f.element.flags.get)
-            return m.call(try import(c, "set_quantity", &.{ .i32, .i32, .f64, .i32 }, null), &.{ this, n, try m.load(.f64, try m.get(1), value), try m.load(.i32, try m.get(1), unit) });
-        const make = try objects.constructor(c, q, f.node.name);
-        return m.e(.{ .ret = try c.callOf(make, &.{
-            try m.int(0),
-            try m.call(try import(c, "get_f64", &.{ .i32, .i32 }, .f64), &.{ this, n }),
-            try m.call(try import(c, "get_unit", &.{ .i32, .i32 }, .i32), &.{ this, n }),
-        }, f.node.name, false) });
-    };
     const v = t.val();
     if (!f.element.flags.get) return m.call(try import(c, switch (v) {
         inline else => |w| "set_" ++ @tagName(w),
@@ -297,80 +314,12 @@ pub fn describe(c: *Converter) Error!Description {
 }
 
 fn holds(c: *Converter, t: Type) Error!Description.Holds {
-    if (quantity(c.p, t)) |q| if (!t.isNullable()) return .{ .quantity = q.self.name };
+    if (t.unit()) |u| if (t.plain() == .f64) return .{ .quantity = u.asUnit().? };
     if (t.class()) |k| if (isGom(k)) return .{ .ref = try classIndex(c, k) };
     if (t.isReference()) return .object;
-    return .{ .number = switch (t) {
+    return .{ .number = switch (t.plain()) {
         .isize => .i32,
         .usize => .u32,
-        else => std.meta.stringToEnum(Description.Number, @tagName(t)).?,
+        else => std.meta.stringToEnum(Description.Number, @tagName(t.plain())).?,
     } };
-}
-
-// `*` and `/` of quantities
-
-/// What they are made of: length, angle.
-const Dim = [2]i8;
-const dims = std.StaticStringMap(Dim).initComptime(.{
-    .{ "Length", Dim{ 1, 0 } },
-    .{ "Area", Dim{ 2, 0 } },
-    .{ "Volume", Dim{ 3, 0 } },
-    .{ "Angle", Dim{ 0, 1 } },
-});
-
-const Product = struct { f: []const u8, given: Type, result: Type };
-
-/// How `x * y` (or `x / y`) is worked out where either is a quantity:
-/// null: neither is; an error: these do not go together.
-fn productOf(p: *Program, op: Kind, x: Type, y: Type) (Error || error{NoProduct})!?Product {
-    const times = switch (op) {
-        .@"*", .@"*=" => true,
-        .@"/", .@"/=" => false,
-        else => return null,
-    };
-    const q = quantity(p, x);
-    const r = quantity(p, y);
-    if (q == null and r == null) return null;
-    if (x.isNullable() or y.isNullable()) return error.NoProduct;
-    if (r == null) return if (y.isNumber()) .{ .f = if (times) "scaled" else "divided", .given = x, .result = x } else error.NoProduct;
-    if (q == null) return if (x.isNumber() and times) .{ .f = "times", .given = y, .result = y } else error.NoProduct;
-    if (q == r and !times) return .{ .f = "ratio", .given = x, .result = .f64 };
-    const a = dims.get(q.?.self.name) orelse return error.NoProduct;
-    const b = dims.get(r.?.self.name) orelse return error.NoProduct;
-    const sign: i8 = if (times) 1 else -1;
-    const d: Dim = .{ a[0] + sign * b[0], a[1] + sign * b[1] };
-    for (dims.keys(), dims.values()) |name, of| if (std.meta.eql(of, d)) {
-        const k = (try p.resolver.class(p.gom.?.element.member(name).?, null, .empty, true)).?;
-        return .{ .f = if (times) "product" else "quotient", .given = k.asType(), .result = k.asType() };
-    };
-    return error.NoProduct;
-}
-
-/// Its type, for `Resolver`; null: neither is a quantity.
-pub fn productType(p: *Program, op: Kind, x: Type, y: Type) Error!??Type {
-    const made = productOf(p, op, x, y) catch |e| switch (e) {
-        error.NoProduct => return @as(?Type, null),
-        error.OutOfMemory => return error.OutOfMemory,
-    } orelse return null;
-    return made.result;
-}
-
-/// The product, its left operand compiled already; null: neither is a
-/// quantity.
-pub fn product(c: *Converter, node: *const Node, op: Kind, left: *const Expr, x: Type, right: *const Node) Error!?*const Expr {
-    if (c.p.gom == null or (op != .@"*" and op != .@"/" and op != .@"*=" and op != .@"/=")) return null;
-    const r = &c.p.resolver;
-    if (quantity(c.p, x) == null and (x.isReference() or quantity(c.p, try r.expression(right, c.flow, .auto, false) orelse return null) == null)) return null;
-    const z = try c.expression(right, .auto, .{});
-    const y = c.type;
-    const made = productOf(c.p, op, x, y) catch |e| switch (e) {
-        error.NoProduct => return try c.fail(.operator_cannot_be_applied_to_types_and, node.range, &.{ @tagName(op), x.text(), y.text() }),
-        error.OutOfMemory => return error.OutOfMemory,
-    };
-    const f = (try r.function(c.p.gom.?.element.members.get(made.?.f).?, &.{made.?.given}, .empty, true)).?;
-    const s = f.signature;
-    return try c.callOf(f, &.{
-        try c.converted(left, x, s.params[0], false, node),
-        try c.converted(z, y, s.params[1], false, right),
-    }, node, false);
 }
