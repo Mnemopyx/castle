@@ -114,6 +114,22 @@ test "a problem says which file it is in" {
     , out.written());
 }
 
+test "more of the library is read while files are taken in" {
+    var files: Files = .{ .all = &.{
+        .{ "a.ts", "export function a(): i32 { return 1; }" },
+        .{ "b.ts", "export function b(): i32 { return 2; }" },
+        .{ "c.ts", "export function c(): i32 { return 3; }" },
+        .{ "d.ts", "export function d(): i32 { return 4; }" },
+    } };
+    var c = try castle.compile(gpa,
+        \import { a } from "./a"; import { b } from "./b"; import { c } from "./c"; import { d } from "./d";
+        \@global function __finalize(p: usize): void {}
+        \export function f(): i32 { return a() + b() + c() + d(); }
+    , .{ .reader = .{ .context = &files, .read = Files.read } });
+    defer c.deinit();
+    try std.testing.expect(c.wasm != null);
+}
+
 test "nothing is leaked where memory runs out" {
     const source = "declare function t(x: f64): void; export function f(x: f64): void { t(Math.sin(x) + 2 ** x); }";
     var whole = try castle.compile(gpa, source, .{});

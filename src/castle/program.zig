@@ -664,19 +664,21 @@ pub const Program = struct {
 
     /// Takes in the files from the `from`th on.
     pub fn link(p: *Program, from: usize) Error!void {
+        // One may ask for more of the library, which is taken in by itself.
+        const files = try p.a.dupe(*File, p.files.values()[from..]);
         p.imports = .empty;
         p.exports = .empty;
         p.star_exports = .empty;
         p.extends = .empty;
         p.implements = .empty;
         // asc has its library before anything else.
-        for ([_]bool{ true, false }) |first| for (p.files.values()[from..]) |f| if (f.library == first) {
+        for ([_]bool{ true, false }) |first| for (files) |f| if (f.library == first) {
             p.file = f;
             p.module_name = null;
             for (f.tree.?.root.data.file.statements) |s| try p.declare(s, &f.element, false);
         };
         // As types, the functions named as numbers are those.
-        for (p.files.values()[from..]) |f| if (f.library and std.mem.eql(u8, f.path, "~lib/builtins")) {
+        for (files) |f| if (f.library and std.mem.eql(u8, f.path, "~lib/builtins")) {
             for (std.meta.tags(Type)) |t| if (f.element.members.get(@tagName(t))) |e| {
                 e.shadow = try p.typeElement(e.name, .{ .type = t });
             };
