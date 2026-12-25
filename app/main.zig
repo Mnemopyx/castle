@@ -3,9 +3,9 @@
 //! run by WAMR when its last line is there.
 
 const std = @import("std");
-const Prompt = @import("graven_castle_wamr").Prompt;
-const line = @import("graven_line");
-const platform = @import("graven_platform");
+const Prompt = @import("castle_wamr").Prompt;
+const line = @import("line");
+const folders = @import("folders.zig");
 const files = @import("files.zig");
 const lsp = @import("lsp.zig");
 
@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) !u8 {
         // Editors may add `--stdio`: there is nothing else.
         var buf: [64 * 1024]u8 = undefined;
         var in = std.Io.File.stdin().readerStreaming(init.io, &buf);
-        return @intFromBool(!try lsp.run(init.gpa, init.io, &in.interface, out));
+        return @intFromBool(!try lsp.run(init.gpa, init.io, folders.file(init.arena.allocator(), init.environ_map, .cache, "lib") catch null, &in.interface, out));
     }
     if (args.len > 1) {
         const help_asked = std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h");
@@ -144,7 +144,7 @@ const Kept = struct {
 
     fn open(init: std.process.Init, history: *line.History) !Kept {
         const a = init.arena.allocator();
-        const path = try platform.appFile(a, .data, "castle-history");
+        const path = try folders.file(a, init.environ_map, .data, "history");
         const cwd = std.Io.Dir.cwd();
         try cwd.createDirPath(init.io, std.fs.path.dirname(path).?);
         const text = cwd.readFileAlloc(init.io, path, init.gpa, .limited(16 << 20)) catch |e| switch (e) {

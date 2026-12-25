@@ -1,7 +1,7 @@
 //! A line typed at a terminal, edited as it is typed, and the lines before
 //! it. Imports nothing.
 //!
-//! The keys are linenoise's, which Graven's text has too
+//! The keys are linenoise's
 //! (`apps/gui/keymap.zig`, mode `canvas.flow`), and what they do is named as
 //! there: a motion, moved or deleted by. The code is not that of flows:
 //! theirs moves over a document's laid out text and is undone in its
@@ -83,7 +83,7 @@ pub const Line = struct {
     }
 };
 
-/// Graven's words, and `_`, as names have it.
+/// Words as Unicode has them, and `_`, as names have it.
 fn isWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c >= 0x80 or c == '_' or c == '$';
 }

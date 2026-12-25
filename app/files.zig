@@ -1,16 +1,16 @@
 //! Files of AssemblyScript to Wasm modules, from the command line: what
-//! `castle <file.ts>` does, and `castle-compile`, which Graven's build runs.
+//! `castle <file.ts>` does, and `castle-compile`, which builds may run.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const castle = @import("graven_castle");
+const castle = @import("castle");
 
 pub const help =
     \\  castle <file.ts> -o <file.wasm>
     \\                    compiles a file, with those it imports, to one module
     \\      -O                   faster and smaller
     \\      --use <name>=<what>  in every file `name` is what is declared as `what`,
-    \\                           for example abort=graven/graven_abort
+    \\                           for example abort=host/stopped
     \\      --runtime <which>    incremental (the usual), minimal or stub
     \\      --export-runtime     the host may make objects
     \\      --no-assert          `assert` checks nothing

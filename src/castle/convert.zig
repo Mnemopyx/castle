@@ -10,11 +10,11 @@
 //!
 //! Derived from AssemblyScript 0.28.21 (src/compiler.ts, src/resolver.ts,
 //! src/program.ts, src/builtins.ts), Apache-2.0: see
-//! ../assemblyscript/LICENSE-asc.txt and ../assemblyscript/NOTICE.md.
+//! LICENSE-asc.txt and NOTICE.md.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const ir = @import("ir.zig");
 const fold = @import("fold.zig");
 const stack = @import("stack.zig");

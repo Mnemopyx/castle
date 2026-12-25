@@ -3,12 +3,12 @@
 //! here for their type arguments, and classes laid out.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/resolver.ts, src/builtins.ts),
-//! Apache-2.0: see ../assemblyscript/LICENSE-asc.txt and
-//! ../assemblyscript/NOTICE.md.
+//! Apache-2.0: see LICENSE-asc.txt and
+//! NOTICE.md.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const program = @import("program.zig");
 const classes = @import("class.zig");
 const flows = @import("flow.zig");

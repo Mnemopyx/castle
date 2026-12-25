@@ -2,7 +2,7 @@
 
 The `.ts` files here are AssemblyScript's own library, copied unchanged from [asc 0.28.21](https://github.com/AssemblyScript/assemblyscript) (`std/assembly`). Do not edit them: Castle is to do as asc does. The compiler holds them, and compiles into a module what the module uses.
 
-Copyright the AssemblyScript authors, Apache License 2.0 ([LICENSES/Apache-2.0.txt](../../../LICENSES/Apache-2.0.txt)). Parts of them come from, as asc's own NOTICE says:
+Copyright the AssemblyScript authors, Apache License 2.0 ([LICENSE-asc.txt](../../../LICENSE-asc.txt)). Parts of them come from, as asc's own NOTICE says:
 
 - **musl libc** (http://www.musl-libc.org), copyright (c) Rich Felker, et al.: the MIT License, below. `math.ts`, `util/math.ts`, `util/memory.ts`, `util/casemap.ts`.
 - **Sun's msun**, by way of musl: its notice is at the top of `math.ts`.

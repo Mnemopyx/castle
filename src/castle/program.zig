@@ -4,11 +4,11 @@
 //!
 //! Derived from AssemblyScript 0.28.21 (src/program.ts, src/parser.ts,
 //! src/util/path.ts, cli/index.js), Apache-2.0: see
-//! ../assemblyscript/LICENSE-asc.txt and ../assemblyscript/NOTICE.md.
+//! LICENSE-asc.txt and NOTICE.md.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const ir = @import("ir.zig");
 const flows = @import("flow.zig");
 const Type = @import("types.zig").Type;
@@ -373,7 +373,7 @@ pub const Runtime = enum(i32) {
 
 /// asc's `--use name=what`: in every file, `name` is what is declared as
 /// `what`: a name of asc's library, or one with its file's path, as in
-/// `graven/graven_abort`. A whole number: that, an `i32`. Empty: nothing.
+/// `host/stopped`. A whole number: that, an `i32`. Empty: nothing.
 pub const Use = struct { name: []const u8, what: []const u8 };
 
 /// What is found out besides, for whoever shows the source (`analysis.zig`).

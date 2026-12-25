@@ -2,7 +2,7 @@
 //! what its scopes hold, and what each local is known to be.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/flow.ts), Apache-2.0: see
-//! ../assemblyscript/LICENSE-asc.txt and ../assemblyscript/NOTICE.md.
+//! LICENSE-asc.txt and NOTICE.md.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

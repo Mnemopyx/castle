@@ -1,6 +1,6 @@
 # AssemblyScript syntax
 
-`graven_assemblyscript`: AssemblyScript's syntax read in Zig, ported from asc 0.28.21 (Mnemopyx, 2026-12-22: asc's source is authoritative for parsing). Syntax only: types are worked out and Wasm is made by Castle (`../castle`), so far for functions on numbers, and extensions still build with asc. It depends on nothing else of Graven.
+`assemblyscript`: AssemblyScript's syntax read in Zig, ported from asc 0.28.21 (Mnemopyx, 2026-12-22: asc's source is authoritative for parsing). Syntax only: types are worked out and Wasm is made by the compiler (`../castle`). It imports nothing.
 
 Its first use is a language server, so all input is kept (Mnemopyx, 2026-12-22): the tokens and the trivia between them put the source together again byte for byte, broken code included.
 

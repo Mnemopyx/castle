@@ -2,11 +2,11 @@
 //! functions take and give: what references refer to.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/program.ts, src/types.ts),
-//! Apache-2.0: see ../assemblyscript/LICENSE-asc.txt and
-//! ../assemblyscript/NOTICE.md.
+//! Apache-2.0: see LICENSE-asc.txt and
+//! NOTICE.md.
 
 const std = @import("std");
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const program = @import("program.zig");
 const types = @import("types.zig");
 const Type = types.Type;

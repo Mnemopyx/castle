@@ -18,7 +18,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const ir = @import("ir.zig");
 const wasm = @import("wasm.zig");
 const stacks = @import("stack.zig");

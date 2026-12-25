@@ -3,11 +3,11 @@
 //! `instanceof`, checks for null, and methods chosen by what `this` is.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/compiler.ts, src/program.ts,
-//! src/builtins.ts), Apache-2.0: see ../assemblyscript/LICENSE-asc.txt and
-//! ../assemblyscript/NOTICE.md.
+//! src/builtins.ts), Apache-2.0: see LICENSE-asc.txt and
+//! NOTICE.md.
 
 const std = @import("std");
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const ir = @import("ir.zig");
 const fold = @import("fold.zig");
 const stacks = @import("stack.zig");

@@ -2,7 +2,7 @@
 //! classes and to functions; and which goes where.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/types.ts), Apache-2.0: see
-//! ../assemblyscript/LICENSE-asc.txt and ../assemblyscript/NOTICE.md.
+//! LICENSE-asc.txt and NOTICE.md.
 
 const std = @import("std");
 const ir = @import("ir.zig");

@@ -8,7 +8,7 @@
 //! 0 times: as they are, asked about everywhere.
 
 const std = @import("std");
-const castle = @import("graven_castle");
+const castle = @import("castle");
 const analysis = castle.analysis;
 
 pub fn main(init: std.process.Init) !void {

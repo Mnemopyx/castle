@@ -1,6 +1,6 @@
 //! Castle: the AssemblyScript compiler and its extensions (Mnemopyx,
 //! 2026-12-22; design: https://claude.ai/artifact/MS5YoSxon1JS72eZUNxmtL).
-//! It imports nothing of Graven but the parser (README.md).
+//! It imports nothing but the parser (README.md).
 //!
 //! AssemblyScript's text is the interface and Wasm the target (Mnemopyx,
 //! 2026-12-24): `compile`, for a program of one file or several, and
@@ -9,7 +9,7 @@
 //! IR, a small Wasm-shaped tree (`ir.zig`), and that is written as Wasm
 //! (`wasm.zig`).
 //!
-//! Graven's formulas come as a typed tree of their own (`tree.zig`: its
+//! A language that is not AssemblyScript (Graven's formulas) comes as a typed tree of its own (`tree.zig`: its
 //! rules, and what of it may change), made by whoever parses them. The
 //! `Library` lowers trees (`lower.zig`) to the same IR and keeps them, many
 //! to a module; the `Engine` and `Host` a program gives it run them.

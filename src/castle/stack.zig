@@ -4,8 +4,8 @@
 //! the functions done, the marks are replaced by the writing.
 //!
 //! Derived from AssemblyScript 0.28.21 (src/passes/shadowstack.ts),
-//! Apache-2.0: see ../assemblyscript/LICENSE-asc.txt and
-//! ../assemblyscript/NOTICE.md.
+//! Apache-2.0: see LICENSE-asc.txt and
+//! NOTICE.md.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

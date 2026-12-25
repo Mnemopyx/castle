@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const c = @import("wamr");
-const castle = @import("graven_castle");
+const castle = @import("castle");
 const Engine = castle.Engine;
 const Frame = castle.Frame;
 

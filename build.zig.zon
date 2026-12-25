@@ -1,0 +1,35 @@
+.{
+    .name = .castle,
+    .version = "0.1.0",
+    .fingerprint = 0x4512fc289d4c3ef8,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        // WAMR 2.4.6 (WebAssembly Micro Runtime, Bytecode Alliance; tag
+        // WAMR-2.4.6, Apache-2.0 WITH LLVM-exception): runs the Wasm. Built
+        // by build.zig (wamrModule), not by its CMake.
+        .wamr = .{
+            .url = "git+https://github.com/bytecodealliance/wasm-micro-runtime#0fa421193212b3fb45c7f59ec53662cc2851fcc7",
+            .hash = "N-V-__8AAL6yOAHgd4ozFjDWBFGTmgDS4J3wMZ5u7ZKVyruM",
+            .lazy = true,
+        },
+        // AsmJit, the commit WAMR 2.4.6's Fast JIT pins (Zlib licence):
+        // its x86-64 code generator.
+        .asmjit = .{
+            .url = "git+https://github.com/asmjit/asmjit#c1019f1642a588107148f64ba54584b0ae3ec8d1",
+            .hash = "N-V-__8AAHR2aQCakpo6N222H6ntR9XyQj8YwIN6t61hrkqK",
+            .lazy = true,
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "app",
+        "bench",
+        "README.md",
+        "COPYING",
+        "COPYING.LESSER",
+        "LICENSE-asc.txt",
+        "NOTICE.md",
+    },
+}

@@ -5,7 +5,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const castle = @import("graven_castle");
+const castle = @import("castle");
 
 const Folder = struct {
     io: std.Io,

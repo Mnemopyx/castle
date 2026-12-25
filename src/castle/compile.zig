@@ -2,7 +2,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const as = @import("graven_assemblyscript");
+const as = @import("assemblyscript");
 const program = @import("program.zig");
 const convert = @import("convert.zig");
 const optimize = @import("optimize.zig");

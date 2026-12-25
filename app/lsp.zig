@@ -8,8 +8,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const castle = @import("graven_castle");
-const platform = @import("graven_platform");
+const castle = @import("castle");
+const folders = @import("folders.zig");
 const analysis = castle.analysis;
 const Analysis = analysis.Analysis;
 const Value = std.json.Value;
@@ -130,6 +130,8 @@ const Look = struct {
 pub const Server = struct {
     gpa: Allocator,
     io: std.Io,
+    /// The folder asc's library is copied to, to be shown.
+    library: ?[]const u8 = null,
     out: *std.Io.Writer,
     docs: std.StringArrayHashMapUnmanaged(*Doc) = .empty,
     shelf: analysis.Shelf = .{},
@@ -352,9 +354,9 @@ pub const Server = struct {
     }
 
     /// The library's files are shown, but asc's own rules are for them.
-    fn isLibrary(a: Allocator, d: *const Doc) !bool {
+    fn isLibrary(s: *const Server, d: *const Doc) bool {
         const path = d.path orelse return false;
-        const folder = libraryFolder(a) catch return false;
+        const folder = s.library orelse return false;
         return std.mem.startsWith(u8, path, folder);
     }
 
@@ -366,7 +368,7 @@ pub const Server = struct {
     /// Tells the problems of all texts that changed.
     pub fn tell(s: *Server, a: Allocator) !void {
         for (s.docs.values()) |d| {
-            if (d.now != null or try isLibrary(a, d)) continue;
+            if (d.now != null or s.isLibrary(d)) continue;
             const x = try s.known(d);
             var others: std.StringArrayHashMapUnmanaged(std.ArrayList(Diagnostic)) = .empty;
             for (try x.files(a)) |f| {
@@ -415,7 +417,7 @@ pub const Server = struct {
     fn asked(s: *Server, a: Allocator, params: Value) !?Asked {
         const uri = string(get(get(params, "textDocument") orelse return null, "uri")) orelse return null;
         const d = s.docs.get(uri) orelse return null;
-        if (try isLibrary(a, d)) return null;
+        if (s.isLibrary(d)) return null;
         const p = get(params, "position") orelse .null;
         const lines: Lines = try .of(a, d.text, s.bytes);
         return .{ .d = d, .lines = lines, .at = lines.at(.{ .line = natural(get(p, "line")), .character = natural(get(p, "character")) }) };
@@ -467,7 +469,7 @@ pub const Server = struct {
 
     /// asc's library is in Castle; a file of it is written out to be shown.
     fn libraryFile(s: *Server, a: Allocator, f: File) ![]const u8 {
-        const path = try std.fs.path.resolve(a, &.{ try libraryFolder(a), f.name["~lib/".len..] });
+        const path = try std.fs.path.resolve(a, &.{ s.library orelse return error.NoHome, f.name["~lib/".len..] });
         const dir = std.Io.Dir.cwd();
         const text = f.tree.?.source;
         const there = dir.readFileAlloc(s.io, path, a, .unlimited) catch "";
@@ -476,10 +478,6 @@ pub const Server = struct {
             try dir.writeFile(s.io, .{ .sub_path = path, .data = text });
         }
         return path;
-    }
-
-    fn libraryFolder(a: Allocator) ![]const u8 {
-        return platform.appFile(a, .cache, "castle-lib");
     }
 
     fn references(s: *Server, a: Allocator, params: Value) !?[]const Location {
@@ -493,7 +491,7 @@ pub const Server = struct {
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         // The same, as each of the programs that are open has it.
         for (s.docs.values()) |d| {
-            if (try isLibrary(a, d)) continue;
+            if (s.isLibrary(d)) continue;
             const y = try s.known(d);
             for (try y.files(a)) |f| {
                 const uri = try s.uriOf(a, d, f);
@@ -662,7 +660,7 @@ fn pathOf(a: Allocator, uri: []const u8) !?[]const u8 {
     const rest = uri[start.len..];
     const path = std.Uri.percentDecodeInPlace(try a.dupe(u8, rest[std.mem.indexOfScalar(u8, rest, '/') orelse return null ..]));
     // `/c:/folder`
-    const from: usize = if (platform.is_windows and path.len > 2 and path[2] == ':') 1 else 0;
+    const from: usize = if (folders.is_windows and path.len > 2 and path[2] == ':') 1 else 0;
     if (from == 1) path[1] = std.ascii.toUpper(path[1]);
     return try std.fs.path.resolve(a, &.{path[from..]});
 }
@@ -670,18 +668,19 @@ fn pathOf(a: Allocator, uri: []const u8) !?[]const u8 {
 fn toUri(a: Allocator, path: []const u8) ![]const u8 {
     var out: std.Io.Writer.Allocating = .init(a);
     const w = &out.writer;
-    try w.writeAll(if (platform.is_windows) "file:///" else "file://");
+    try w.writeAll(if (folders.is_windows) "file:///" else "file://");
     for (path) |b| switch (b) {
         'a'...'z', 'A'...'Z', '0'...'9', '-', '.', '_', '~', '/' => try w.writeByte(b),
-        '\\' => if (platform.is_windows) try w.writeByte('/') else try w.writeAll("%5C"),
+        '\\' => if (folders.is_windows) try w.writeByte('/') else try w.writeAll("%5C"),
         else => try w.print("%{X:0>2}", .{b}),
     };
     return out.written();
 }
 
 /// Serves until the editor says to end, or goes; whether it said so first.
-pub fn run(gpa: Allocator, io: std.Io, in: *std.Io.Reader, out: *std.Io.Writer) !bool {
-    var s: Server = .{ .gpa = gpa, .io = io, .out = out };
+/// `library`: the folder asc's library is copied to, to be shown.
+pub fn run(gpa: Allocator, io: std.Io, library: ?[]const u8, in: *std.Io.Reader, out: *std.Io.Writer) !bool {
+    var s: Server = .{ .gpa = gpa, .io = io, .library = library, .out = out };
     defer s.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -723,7 +722,7 @@ test "places in lines are counted as editors do" {
 }
 
 test "paths go to URIs and back" {
-    if (platform.is_windows) return error.SkipZigTest;
+    if (folders.is_windows) return error.SkipZigTest;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -737,7 +736,7 @@ fn said(messages: []const []const u8) ![]const u8 {
     const gpa = std.testing.allocator;
     var out: std.Io.Writer.Allocating = .init(gpa);
     errdefer out.deinit();
-    var s: Server = .{ .gpa = gpa, .io = std.testing.io, .out = &out.writer };
+    var s: Server = .{ .gpa = gpa, .io = std.testing.io, .library = "/tmp/castle-test-lib", .out = &out.writer };
     defer s.deinit();
     for (messages) |m| {
         var arena: std.heap.ArenaAllocator = .init(gpa);
