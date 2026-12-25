@@ -190,7 +190,7 @@ const Made = struct {
         s.* = .{ .arena = .init(gpa), .p = undefined, .c = undefined };
         errdefer s.arena.deinit();
         const a = s.arena.allocator();
-        s.p = .{ .a = a, .gpa = gpa, .reader = options.reader, .no_assert = options.no_assert, .runtime = .incremental, .resolver = .{ .a = a } };
+        s.p = .{ .a = a, .gpa = gpa, .reader = options.reader, .no_assert = options.no_assert, .runtime = .incremental, .whole = false, .resolver = .{ .a = a } };
         s.c = .{ .a = a, .m = .{ .a = a }, .p = &s.p, .flow = undefined, .file = undefined, .body = &s.body, .memory = 16 };
         return s;
     }

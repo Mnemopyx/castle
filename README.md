@@ -8,10 +8,11 @@ It began in [Graven](https://github.com/Mnemopyx/graven) (Mnemopyx, 2026-12-22),
 zig build -Doptimize=ReleaseSafe          # zig-out/bin/castle, and castle-compile (no prompt, no WAMR)
 ./zig-out/bin/castle                      # asks for AssemblyScript
 ./zig-out/bin/castle file.ts -O -o file.wasm
+./zig-out/bin/castle run file.ts          # runs it
 zig build test                            # silent: all passed
 ```
 
-Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_wamr` (runs what it makes: `run` a program, `Prompt` a statement at a time), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history), `wamr` (WAMR's C interface).
+Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_wamr` (runs what it makes: `run` a program, `Running` one that stays, `Prompt` a statement at a time), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history), `wamr` (WAMR's C interface).
 
 ## The compiler
 
@@ -34,6 +35,7 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `prompt.zig` | the same run by WAMR (in `castle_wamr`) |
 | `run.zig`, `env.zig` | a whole program run once, and what asc's library asks of its host (in `castle_wamr`) |
 | `analysis.zig` | what a source says about itself, for editors: its problems, what each name is, where it is used, what could be written |
+| `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@gom` compiled, what `"gom4z"` gives, and the host's half (in `castle_wamr`): [below](#gom-classes) |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |
 | `fold.zig` | values known when compiling |
@@ -136,6 +138,39 @@ AssemblyScript has TypeScript's file ending, so an editor's TypeScript server is
 Each open file is a program of its own with what it imports, as they are in the editor. So uses of a name are found in open files and what they import, not in others. In what has type parameters and is not used, types are known only as far as they are written. There is no renaming.
 
 The compiler does the work: `Program.study` makes it write down what each name stands for and go on past problems, into what the module does not use. asc's library stays parsed from one time to the next (`Shelf`): a small file takes about 1 ms, 22 without (2026-12-25, release build). `zig build damage` damages programs at random and asks about each: 11,000, made from asc's tests, without a crash.
+
+## `@gom` classes
+
+Castle's own, and only for a program that imports from `"gom4z"`: any other means what it means to asc, and has nothing of this in its module. (Mnemopyx, 2026-12-22 and 2026-12-25; design: https://claude.ai/artifact/SB74SXMKEJoh5jbqkF9w6R.)
+
+```ts
+import { $prop, $state, $derived, Length, Area, mm } from "gom4z";
+
+@gom export class Plate {
+  width: Length = $prop(mm(60), mm(10), mm(200));   // a parameter, and its limits
+  height: Length = $prop(mm(20));
+  holes: i32 = $prop(4, 1, 12);
+  pitch: Length = $derived(this.width / this.holes);
+  area: Area = $derived(this.width * this.height);
+}
+```
+
+```
+$ castle run plate.ts width=3.5in holes=6
+Plate
+  width   3.5 in  (10 mm to 200 mm)
+  height  20 mm
+  holes   6  (1 to 12)
+  pitch   0.583333 in
+  area    2.75591 in²
+```
+
+- **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@gom` is marked too, and does not declare a field again.
+- **`$state(value)`** is what others follow. **`$prop(value, min, max)`** is state meant to be set from outside; its limits are the class's, the same for every object. **`$derived(expression)`** is worked out when it is read and something it read has changed, and is itself read-only. It cannot write state: told when compiling where it does so itself, when running where a function it calls does. A field with none of them is a plain one, which nothing follows.
+- **Numbers with units** are `Length`, `Area`, `Volume` and `Angle`, made by `mm`, `cm`, `m`, `um`, `inch`, `ft`, `pt`, `deg` and `rad`. A number alone is none of them (`width = 5` is not compiled), nor is a length an angle. `*` and `/` give what they should: length by length an area, length over length a number. `x.in(mm)` is the number in a unit, `x.value` the one in its own.
+- **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_wamr`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.
+
+Not there: effects, `60 mm` for `mm(60)`, `"gom4z"` at the prompt, and letting go of an object before the program ends.
 
 ## The same as asc, mistakes included
 

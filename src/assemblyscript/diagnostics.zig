@@ -216,6 +216,11 @@ pub const Code = enum(u16) {
     this_expression_is_not_callable_because_it_is_a_get_accessor = 6234,
     super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class = 17009,
     super_must_be_called_before_accessing_a_property_of_super_in_the_constructor_of_a_derived_class = 17011,
+    // Castle's own (`castle/gom.zig`), of what asc has not got.
+    gom_rune_misplaced = 9001,
+    gom_field_declared_already = 9002,
+    gom_extends_other = 9003,
+    gom_derived_writes = 9004,
 
     /// The message, `{0}` standing for the problem's argument.
     pub fn message(code: Code) []const u8 {
@@ -428,6 +433,10 @@ pub const Code = enum(u16) {
             .this_expression_is_not_callable_because_it_is_a_get_accessor => "This expression is not callable because it is a 'get' accessor. Did you mean to use it without '()'?",
             .super_must_be_called_before_accessing_this_in_the_constructor_of_a_derived_class => "'super' must be called before accessing 'this' in the constructor of a derived class.",
             .super_must_be_called_before_accessing_a_property_of_super_in_the_constructor_of_a_derived_class => "'super' must be called before accessing a property of 'super' in the constructor of a derived class.",
+            .gom_rune_misplaced => "'{0}' gives a field of a class marked '@gom' its value; it means nothing elsewhere.",
+            .gom_field_declared_already => "'{0}' is a field of '{1}' already; a class marked '@gom' cannot declare it again.",
+            .gom_extends_other => "'{0}' is marked '@gom' and '{1}' is not: one can only extend the other if both are.",
+            .gom_derived_writes => "What a '$derived' is worked out by cannot write state: '{0}'.",
         };
     }
 };

@@ -35,6 +35,8 @@ pub const Runtime = @import("compile.zig").Runtime;
 pub const Problem = @import("compile.zig").Problem;
 pub const Reader = @import("compile.zig").Reader;
 pub const Note = @import("compile.zig").Note;
+/// What a program's classes marked `@gom` are.
+pub const Description = @import("gom.zig").Description;
 
 /// What a source says about itself, for editors.
 pub const analysis = @import("analysis.zig");

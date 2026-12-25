@@ -84,6 +84,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "wamr", .module = wamr },
             .{ .name = "castle", .module = castle },
             .{ .name = "assemblyscript", .module = assemblyscript },
+            .{ .name = "gom4z", .module = b.dependency("gom4z", .{ .target = target, .optimize = optimize }).module("gom4z") },
         },
     });
     const app = b.createModule(.{

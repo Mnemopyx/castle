@@ -12,6 +12,7 @@ const ir = @import("ir.zig");
 const fold = @import("fold.zig");
 const convert = @import("convert.zig");
 const objects = @import("objects.zig");
+const gom = @import("gom.zig");
 const Converter = convert.Converter;
 const How = convert.How;
 const Element = @import("program.zig").Element;
@@ -96,6 +97,7 @@ const Builtin = enum {
 /// is written as a method of.
 pub fn call(c: *Converter, e: *const Element, this: ?*const Node, node: *const Node, want: Type) E {
     const s = node.data.call;
+    if (e.file == c.p.gom) return gom.misplaced(c, node, e.name);
     const inside = e.parent.?.what == .namespace;
     const name = if (inside) try std.fmt.allocPrint(c.a, "{s}.{s}", .{ e.parent.?.name, e.name }) else e.name;
     var b: Call = .{ .c = c, .node = node, .args = s.arguments, .want = want, .name = e.name, .of = e };

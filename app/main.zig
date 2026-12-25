@@ -8,6 +8,7 @@ const line = @import("line");
 const folders = @import("folders.zig");
 const files = @import("files.zig");
 const lsp = @import("lsp.zig");
+const run = @import("run.zig");
 
 const help =
     \\castle: AssemblyScript at a prompt, or compiled to Wasm.
@@ -29,7 +30,7 @@ const help =
     \\before, also of other times. Ctrl+C gives up the statement.
     \\
     \\
-++ lsp.help ++ files.help;
+++ run.help ++ lsp.help ++ files.help;
 
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -46,7 +47,8 @@ pub fn main(init: std.process.Init) !u8 {
         const help_asked = std.mem.eql(u8, args[1], "--help") or std.mem.eql(u8, args[1], "-h");
         const given = try init.arena.allocator().alloc([]const u8, args.len - 1);
         for (args[1..], given) |x, *to| to.* = x;
-        const fine = help_asked or try files.run(init.gpa, init.io, given, out);
+        const runs = std.mem.eql(u8, args[1], "run");
+        const fine = help_asked or try (if (runs) run.run(init.gpa, init.io, given[1..], out) else files.run(init.gpa, init.io, given, out));
         if (help_asked) try out.writeAll(help);
         try out.flush();
         return @intFromBool(!fine);

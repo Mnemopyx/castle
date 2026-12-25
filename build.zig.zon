@@ -4,6 +4,14 @@
     .fingerprint = 0x4512fc289d4c3ef8,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        // gom4z (the Graven Object Model, MIT): what classes marked @gom
+        // are to whoever runs them. Pinned by commit; a package depending
+        // on both pins the same one. To change both at once:
+        // zig build --fork=../gom4z.
+        .gom4z = .{
+            .url = "git+https://github.com/Mnemopyx/gom4z#0e293aaa60886ab8012b629fb8ed5fcfa40279f8",
+            .hash = "gom4z-0.1.0-EMBLUXK8CgDmHZjiYP7cFXWqdgx_iK6koEIutmleyD3s",
+        },
         // WAMR 2.4.6 (WebAssembly Micro Runtime, Bytecode Alliance; tag
         // WAMR-2.4.6, Apache-2.0 WITH LLVM-exception): runs the Wasm. Built
         // by build.zig (wamrModule), not by its CMake.

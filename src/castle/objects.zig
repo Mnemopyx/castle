@@ -13,6 +13,7 @@ const fold = @import("fold.zig");
 const stacks = @import("stack.zig");
 const flows = @import("flow.zig");
 const program = @import("program.zig");
+const gom = @import("gom.zig");
 const convert = @import("convert.zig");
 const classes = @import("class.zig");
 const Type = @import("types.zig").Type;
@@ -627,11 +628,11 @@ pub fn stackCheck(c: *Converter, check: u32, pointer: u32, end: u32) Error!void 
 // Fields
 
 /// Each field `k` itself declares, in turn.
-const Own = struct {
+pub const Own = struct {
     k: *const Class,
     i: usize = 0,
 
-    fn next(o: *Own) ?*Property {
+    pub fn next(o: *Own) ?*Property {
         const members = o.k.self.members.values();
         while (o.i < members.len) {
             const m = members[o.i];
@@ -660,6 +661,7 @@ pub fn fieldAccess(c: *Converter, f: *Function) E {
     const m = c.m;
     const k = f.element.class().?;
     const x = k.self.member(program.nameOf(f.node.name)).?.what.property.instance.?;
+    if (gom.isGom(k)) return gom.access(c, f, x);
     const t = x.type;
     const offset = x.offset orelse return c.trap();
     const bytes: ?u8 = if (t.isSmall()) t.bytes() else null;
@@ -682,6 +684,7 @@ fn allocated(c: *Converter, k: *const Class, i: u32) E {
     else
         try m.call((try library(c, "__new")).callee(), &.{ try m.int(@intCast(k.size)), try m.int(@intCast(k.id)) });
     c.type = k.asType();
+    if (gom.isGom(k)) return m.when(try m.un(.i32_eqz, try m.get(i)), &.{ try c.put(i, x), try gom.allocated(c, @constCast(k), try m.get(i)) });
     return m.when(try m.un(.i32_eqz, try m.get(i)), &.{try c.put(i, x)});
 }
 
@@ -699,7 +702,7 @@ fn initialized(c: *Converter, k: *const Class, out: *List) Error!void {
     own = .{ .k = k };
     while (own.next()) |x| {
         const p = &x.element.what.property;
-        if (p.parameter != null) continue;
+        if (p.parameter != null or try gom.initialize(c, k, x, this_, out)) continue;
         const v = if (p.initializer()) |i| try c.expression(i, x.type, implicitly) else try m.e(x.type.val().zero());
         try out.append(c.a, try c.callOf(x.setter.?, &.{ try m.get(this_), v }, x.element.node.?, true));
     }

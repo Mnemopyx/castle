@@ -7,6 +7,7 @@ const program = @import("program.zig");
 const convert = @import("convert.zig");
 const optimize = @import("optimize.zig");
 const wasm = @import("wasm.zig");
+const gom = @import("gom.zig");
 
 pub const Note = convert.Note;
 pub const Problem = program.Problem;
@@ -44,6 +45,8 @@ pub const Compiled = struct {
     /// What names stand for and what types expressions have, by node of
     /// the trees: those the compiler reached.
     notes: convert.Notes,
+    /// Its classes marked `@gom`: what runs the module must know them.
+    gom: gom.Description,
     arena: std.heap.ArenaAllocator,
 
     pub const File = struct {
@@ -80,10 +83,12 @@ pub fn compile(gpa: Allocator, source: []const u8, options: Options) Allocator.E
     var p: program.Program = .{ .a = a, .gpa = gpa, .reader = options.reader, .no_assert = options.no_assert, .runtime = options.runtime, .uses = options.uses, .resolver = .{ .a = a } };
     errdefer p.deinit();
     var notes: convert.Notes = .empty;
+    var described: gom.Description = .{};
     var bytes: ?[]const u8 = null;
     if (try p.read(options.name, source)) |file| {
         const made = try convert.convert(&p, file, options.export_runtime);
         notes = made.notes;
+        described = made.gom;
         if (p.failed) return error.OutOfMemory;
         if (p.problems.items.len == 0) {
             bytes = try wasm.programBytes(a, if (options.optimize) try optimize.program(a, made.program) else made.program);
@@ -91,7 +96,7 @@ pub fn compile(gpa: Allocator, source: []const u8, options: Options) Allocator.E
     }
     const files = try a.alloc(Compiled.File, p.files.count());
     for (p.files.values(), files) |f, *to| to.* = .{ .name = f.name, .tree = f.tree.? };
-    return .{ .files = files, .problems = p.problems.items, .wasm = bytes, .notes = notes, .arena = arena };
+    return .{ .files = files, .problems = p.problems.items, .wasm = bytes, .notes = notes, .gom = described, .arena = arena };
 }
 
 /// A problem, with the line it is in, where it is in one: a `--use` that

@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const as = @import("assemblyscript");
 const program = @import("program.zig");
+const gom = @import("gom.zig");
 const classes = @import("class.zig");
 const flows = @import("flow.zig");
 const types = @import("types.zig");
@@ -1268,6 +1269,13 @@ pub const Resolver = struct {
             else => {},
         }
         const a = try r.expression(left, flow, want, says) orelse return null;
+        if (r.p().gom != null and (op == .@"*" or op == .@"/")) {
+            const b = try r.expression(right, flow, if (a.isReference()) .auto else a, false) orelse return null;
+            if (try gom.productType(r.p(), op, a, b)) |t| {
+                if (t == null) try r.say(says, file, .operator_cannot_be_applied_to_types_and, node.range, &.{ name, a.text(), b.text() });
+                return t;
+            }
+        }
         if (Operator.binary(op)) |o| if (try r.overload(a, o)) |f| return f.signature.result;
         switch (op) {
             .@"==", .@"!=" => return .bool,

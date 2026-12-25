@@ -106,7 +106,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: []const []const u8, out: *std.Io.Wr
     return true;
 }
 
-fn refused(out: *std.Io.Writer, comptime why: []const u8, args: anytype) !bool {
+pub fn refused(out: *std.Io.Writer, comptime why: []const u8, args: anytype) !bool {
     try out.print("castle: " ++ why ++ "\n", args);
     return false;
 }

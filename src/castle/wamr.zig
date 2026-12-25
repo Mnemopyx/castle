@@ -8,6 +8,9 @@ const Frame = castle.Frame;
 
 pub const Prompt = @import("prompt.zig").Prompt;
 pub const run = @import("run.zig").run;
+pub const Running = @import("run.zig").Running;
+/// The host's half of classes marked `@gom`.
+pub const gom = @import("gom_host.zig");
 
 /// Set before the first formula is compiled: WAMR's interpreter, where it
 /// would use its Fast JIT.
@@ -253,4 +256,5 @@ test {
     _ = @import("wamr_test.zig");
     _ = @import("prompt_test.zig");
     _ = @import("run.zig");
+    _ = @import("gom_test.zig");
 }

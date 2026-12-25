@@ -5,6 +5,8 @@ const Allocator = std.mem.Allocator;
 const c = @import("wamr");
 const wamr = @import("wamr.zig");
 const env = @import("env.zig");
+const castle = @import("castle");
+const gom_host = @import("gom_host.zig");
 const Writer = std.Io.Writer;
 
 pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
@@ -12,39 +14,98 @@ pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
 /// WAMR's own, beside the one in memory.
 const stack = 4 * 1024 * 1024;
 
+/// A program that has run its statements, and whose functions and classes
+/// marked `@gom` are there to be used until it is ended. Beside asc's `env`
+/// (`env.zig`) and "gom" (`gom_host.zig`) it has the functions that the
+/// caller has registered with WAMR (`start` first).
+pub const Running = struct {
+    gpa: Allocator,
+    bytes: []u8,
+    module: c.wasm_module_t = null,
+    inst: c.wasm_module_inst_t = null,
+    env: c.wasm_exec_env_t = null,
+    call: env.Call,
+    outer: *env.Call,
+    world: gom_host.World = undefined,
+    gom: gom_host.Gom = undefined,
+    /// `world` and `gom` are.
+    made: bool = false,
+    outer_gom: ?*gom_host.Gom,
+
+    /// Runs what `compile` made, writing to `out`; null: it stopped, and
+    /// why is told there.
+    pub fn start(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, out: *Writer) Error!?*Running {
+        if (!wamr.start()) return error.NoEngine;
+        if (!env.register() or !gom_host.register()) return error.NoEngine;
+        const r = try gpa.create(Running);
+        // WAMR keeps the bytes, and writes in them.
+        r.* = .{ .gpa = gpa, .bytes = &.{}, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current };
+        env.current = &r.call;
+        errdefer r.end();
+        r.bytes = try gpa.dupe(u8, wasm);
+        try r.world.init(gpa);
+        r.gom.init(gpa, &r.world.react, of) catch |e| {
+            r.world.deinit();
+            return if (e == error.OutOfMemory) error.OutOfMemory else error.NoEngine;
+        };
+        r.made = true;
+        gom_host.current = &r.gom;
+        var why: [160]u8 = undefined;
+        r.module = c.wasm_runtime_load(r.bytes.ptr, @intCast(r.bytes.len), &why, why.len) orelse {
+            try out.print("Not run: {s}\n", .{std.mem.sliceTo(&why, 0)});
+            r.end();
+            return null;
+        };
+        // The statements are the module's start: an instance has run them.
+        r.world.txns.begin();
+        r.inst = c.wasm_runtime_instantiate(r.module, stack, 0, &why, why.len);
+        r.world.txns.end();
+        if (r.call.failed) return error.WriteFailed;
+        if (r.inst == null) {
+            if (!r.call.aborted) try env.stopped(std.mem.sliceTo(&why, 0), out);
+            r.end();
+            return null;
+        }
+        r.env = c.wasm_runtime_create_exec_env(r.inst, stack) orelse return error.NoEngine;
+        r.gom.env = r.env;
+        return r;
+    }
+
+    /// Tells why a call into the program did not end, and lets it go on.
+    pub fn stopped(r: *Running) Writer.Error!void {
+        if (c.wasm_runtime_get_exception(r.inst)) |why| if (!r.call.aborted) try env.stopped(std.mem.span(why), r.call.out);
+        r.call.aborted = false;
+        c.wasm_runtime_clear_exception(r.inst);
+    }
+
+    pub fn end(r: *Running) void {
+        if (r.made) {
+            r.gom.deinit();
+            r.world.deinit();
+        }
+        if (r.env != null) c.wasm_runtime_destroy_exec_env(r.env);
+        if (r.inst != null) c.wasm_runtime_deinstantiate(r.inst);
+        if (r.module != null) c.wasm_runtime_unload(r.module);
+        r.gpa.free(r.bytes);
+        env.current = r.outer;
+        gom_host.current = r.outer_gom;
+        gom_host.unregister();
+        env.unregister();
+        c.wasm_runtime_destroy();
+        r.gpa.destroy(r);
+    }
+};
+
 /// Runs the statements of a module `compile` made, which write to `out`.
-/// Whether they all did; if not, why is told there. Beside asc's `env`
-/// (`env.zig`) it has the functions that the caller has registered with
-/// WAMR (`start` first).
-pub fn run(gpa: Allocator, io: std.Io, wasm: []const u8, out: *Writer) Error!bool {
-    if (!wamr.start()) return error.NoEngine;
-    defer c.wasm_runtime_destroy();
-    if (!env.register()) return error.NoEngine;
-    defer env.unregister();
-    // WAMR keeps the bytes, and writes in them.
-    const bytes = try gpa.dupe(u8, wasm);
-    defer gpa.free(bytes);
-    var why: [160]u8 = undefined;
-    const module = c.wasm_runtime_load(bytes.ptr, @intCast(bytes.len), &why, why.len) orelse {
-        try out.print("Not run: {s}\n", .{std.mem.sliceTo(&why, 0)});
-        return false;
-    };
-    defer c.wasm_runtime_unload(module);
-    var call: env.Call = .{ .io = io, .out = out };
-    const outer = env.current;
-    env.current = &call;
-    defer env.current = outer;
-    // The statements are the module's start: an instance has run them.
-    const inst = c.wasm_runtime_instantiate(module, stack, 0, &why, why.len);
-    defer if (inst != null) c.wasm_runtime_deinstantiate(inst);
-    if (call.failed) return error.WriteFailed;
-    if (inst == null and !call.aborted) try env.stopped(std.mem.sliceTo(&why, 0), out);
-    return inst != null;
+/// Whether they all did; if not, why is told there.
+pub fn run(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, out: *Writer) Error!bool {
+    const r = try Running.start(gpa, io, wasm, of, out) orelse return false;
+    r.end();
+    return true;
 }
 
 test run {
     const gpa = std.testing.allocator;
-    const castle = @import("castle");
     for ([_]struct { []const u8, bool, []const u8 }{
         .{ "let s = 0; for (let i = 0; i < 4; i++) s += i; console.log(s.toString());", true, "6\n" },
         .{ "console.log(\"a\"); throw new Error(\"no\"); console.log(\"b\");", false, "a\nStopped: no (main.ts, line 1, column 19)\n" },
@@ -54,7 +115,7 @@ test run {
         defer made.deinit();
         var out: Writer.Allocating = .init(gpa);
         defer out.deinit();
-        const fine = try run(gpa, std.testing.io, made.wasm.?, &out.writer);
+        const fine = try run(gpa, std.testing.io, made.wasm.?, made.gom, &out.writer);
         try std.testing.expectEqualStrings(t[2], out.written());
         try std.testing.expectEqual(t[1], fine);
     }

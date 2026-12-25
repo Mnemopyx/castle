@@ -18,6 +18,7 @@ const Given = classes.Given;
 const Operator = classes.Operator;
 const Signature = classes.Signature;
 const Resolver = @import("resolve.zig").Resolver;
+const gom = @import("gom.zig");
 const Target = @import("resolve.zig").Target;
 const Node = as.Node;
 const Range = as.ast.Range;
@@ -278,6 +279,8 @@ pub const ClassPrototype = struct {
     constructor: ?*Element = null,
     operators: std.AutoArrayHashMapUnmanaged(Operator, *Element) = .empty,
     instances: std.StringArrayHashMapUnmanaged(*Class) = .empty,
+    /// Marked `@gom` (`gom.zig`).
+    gom: bool = false,
     /// It says nothing of what it extends.
     extends_object: bool = false,
 
@@ -426,6 +429,11 @@ pub const Program = struct {
     problems: std.ArrayList(Problem) = .empty,
     /// Out of memory while a problem was reported.
     failed: bool = false,
+    /// Every file of it is there: not at a prompt, where "gom4z" cannot be
+    /// imported.
+    whole: bool = true,
+    /// Castle's own "gom4z", where the program imports it (`gom.zig`).
+    gom: ?*File = null,
     files: std.StringArrayHashMapUnmanaged(*File) = .empty,
     /// What may be used in every file.
     globals: std.StringHashMapUnmanaged(*Element) = .empty,
@@ -558,9 +566,10 @@ pub const Program = struct {
 
     fn open(p: *Program, path: []const u8) Error!?*File {
         if (std.mem.startsWith(u8, path, "~lib/")) {
-            for (library_files) |l| if (std.mem.eql(u8, l.path, path)) {
+            for (library_files) |l| if (std.mem.eql(u8, l.path, path) and (p.whole or !std.mem.eql(u8, path, gom.path))) {
                 const f = try p.taken(path);
                 f.library = true;
+                if (std.mem.eql(u8, path, gom.path)) p.gom = f;
                 f.tree = if (p.shelf) |s| try s.take(p.gpa, l) else try as.parse(p.gpa, l.text, .{});
                 std.debug.assert(f.tree.?.problems.len == 0);
                 return f;
@@ -768,6 +777,11 @@ pub const Program = struct {
     fn class(p: *Program, e: *Element) Error!void {
         const c = &e.what.class;
         const d = c.node;
+        // To asc a decorator like any other it does not know.
+        if (p.gom != null and !p.file.library) for (d.decorators) |x| {
+            const name = x.data.decorator.name;
+            if (name.data == .identifier and std.mem.eql(u8, name.data.identifier.text, "gom")) c.gom = true;
+        };
         if (d.implements) |all| if (all.len > 0) {
             if (e.decorators.contains(.unmanaged)) {
                 try p.report(p.file, .unmanaged_classes_cannot_implement_interfaces, d.name.range.join(all[all.len - 1].range), &.{});
@@ -991,6 +1005,7 @@ pub const Program = struct {
                 if (base.decorators.contains(.final)) try p.report(e.file, .class_is_final_and_cannot_be_extended, at.range, &.{base.name});
                 if (base.decorators.contains(.unmanaged) != e.decorators.contains(.unmanaged))
                     try p.report(e.file, .unmanaged_classes_cannot_extend_managed_classes_and_vice_versa, e.node.?.range.join(at.range), &.{});
+                if (base.what.class.gom != c.gom) try p.report(e.file, .gom_extends_other, at.range, if (c.gom) &.{ e.name, base.name } else &.{ base.name, e.name });
             }
             if (madeOf(e, base)) {
                 try p.report(base.file, .is_referenced_directly_or_indirectly_in_its_own_base_expression, base.node.?.range, &.{base.name});
@@ -1369,7 +1384,7 @@ pub const Program = struct {
 };
 
 const LibraryFile = struct { path: []const u8, text: []const u8 };
-/// asc's own, unchanged (std/NOTICE.md).
+/// asc's own, unchanged (std/NOTICE.md), and Castle's own last.
 pub const library_files = [_]LibraryFile{
     .{ .path = "~lib/array", .text = @embedFile("std/array.ts") },
     .{ .path = "~lib/arraybuffer", .text = @embedFile("std/arraybuffer.ts") },
@@ -1424,6 +1439,7 @@ pub const library_files = [_]LibraryFile{
     .{ .path = "~lib/util/sort", .text = @embedFile("std/util/sort.ts") },
     .{ .path = "~lib/util/string", .text = @embedFile("std/util/string.ts") },
     .{ .path = "~lib/util/uri", .text = @embedFile("std/util/uri.ts") },
+    .{ .path = gom.path, .text = @embedFile("gom4z.ts") },
 };
 /// The rest of asc's library.
 const other_library_files = [_][]const u8{ "bindings/asyncify", "vector" };

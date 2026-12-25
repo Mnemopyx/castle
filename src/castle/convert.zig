@@ -21,6 +21,7 @@ const stack = @import("stack.zig");
 const flows = @import("flow.zig");
 const builtins = @import("builtins.zig");
 const objects = @import("objects.zig");
+const gom = @import("gom.zig");
 const resolve = @import("resolve.zig");
 const Target = resolve.Target;
 const Operator = @import("class.zig").Operator;
@@ -65,6 +66,7 @@ pub const Converted = struct {
     /// Whole only when there are no problems.
     program: ir.Program,
     notes: Notes,
+    gom: gom.Description = .{},
 };
 
 /// Converts what `file` and those it imports hold; problems go to `p`. All
@@ -76,6 +78,8 @@ pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Con
     c.body = &main;
     try c.compileFile(file);
     try c.exportAll(file);
+    try gom.exported(&c, file);
+    try gom.derive(&c);
     if (export_runtime) for ([_][]const u8{ "__new", "__pin", "__unpin", "__collect", "__rtti_base" }) |name| {
         const e = (try p.global(name)).?;
         try c.exportOne(name, e);
@@ -83,7 +87,10 @@ pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Con
     };
     // Those marked `@lazy`, and what they call.
     try c.compileWaiting();
+    try gom.derive(&c);
+    try gom.runtime(&c);
     try objects.finish(&c);
+    const described = try gom.describe(&c);
     if (p.study) |s| {
         s.used = p.problems.items.len;
         try c.unused();
@@ -125,6 +132,7 @@ pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Con
             .data = c.data.items,
         },
         .notes = c.notes,
+        .gom = described,
     };
 }
 
@@ -172,6 +180,7 @@ pub const Converter = struct {
     /// What functions used as values are called by.
     table: []const ir.Callee = &.{},
     made: objects.Made = .{},
+    gom: gom.Made = .{},
     /// How many arguments a function was called with, where it has some
     /// that may be left out: a global.
     arguments: ?u32 = null,
@@ -387,7 +396,7 @@ pub const Converter = struct {
         for (file.stars.items) |f| try c.exportAll(f);
     }
 
-    fn exportOne(c: *Converter, name: []const u8, e: *Element) Error!void {
+    pub fn exportOne(c: *Converter, name: []const u8, e: *Element) Error!void {
         const outer = c.file;
         defer c.file = outer;
         c.file = e.file;
@@ -1815,6 +1824,9 @@ pub const Converter = struct {
             },
             .property => |p| {
                 if (p.isField()) {
+                    if (gom.isDerived(c, p)) return c.fail(fixed, from.range, &.{try p.element.internalName(c.a)});
+                    if (c.gom.deriving) |f| if (f == c.flow.source.function and gom.isGom(p.element.class().?))
+                        return c.fail(.gom_derived_writes, from.range, &.{p.element.name});
                     if (p.element.flags.readonly and (!c.inConstructor() or p.element.what.property.initializer() != null))
                         return c.fail(fixed, from.range, &.{try p.element.internalName(c.a)});
                     if (c.inConstructor() and to.this.?.data == .this) try c.flow.fields.put(c.a, p, {});
@@ -2029,7 +2041,10 @@ pub const Converter = struct {
         };
         const shifts = what == .shl or what == .shr or what == .shr_u;
         var l = try c.operand(left, if (bits) want.integer() else want, .{});
-        const t = if (try c.p.resolver.overload(l.type, Operator.binary(op).?)) |f| t: {
+        const t = if (try gom.product(c, node, op, l.x, l.type, right)) |x| t: {
+            l.x = x;
+            break :t c.type;
+        } else if (try c.p.resolver.overload(l.type, Operator.binary(op).?)) |f| t: {
             l.x = try c.overloaded(f, l, right, node);
             break :t c.type;
         } else if (compound or shifts) t: {
