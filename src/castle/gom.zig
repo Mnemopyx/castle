@@ -67,8 +67,9 @@ pub const Description = struct {
         quantity: *const Unit,
         /// One of the classes, or null.
         ref: u32,
-        /// Any other object of the program's, by its address, or null.
-        object,
+        /// Any other object of the program's, by its address, or null; its
+        /// class, with its file ("": of none).
+        object: []const u8,
     };
 };
 
@@ -284,6 +285,8 @@ pub fn runtime(c: *Converter) Error!void {
     if (c.gom.classes.count() == 0) return;
     for ([_][]const u8{ "__new", "__pin", "__unpin" }) |name|
         try c.exportOne(name, (try c.p.global(name)).?);
+    // What a stopped function left on the stack is taken off it.
+    try c.exportOne("__stack_pointer", (try c.p.global("__stack_pointer")).?);
 }
 
 pub fn describe(c: *Converter) Error!Description {
@@ -316,7 +319,7 @@ pub fn describe(c: *Converter) Error!Description {
 fn holds(c: *Converter, t: Type) Error!Description.Holds {
     if (t.unit()) |u| if (t.plain() == .f64) return .{ .quantity = u.asUnit().? };
     if (t.class()) |k| if (isGom(k)) return .{ .ref = try classIndex(c, k) };
-    if (t.isReference()) return .object;
+    if (t.isReference()) return .{ .object = if (t.class()) |k| try k.self.internalName(c.a) else "" };
     return .{ .number = switch (t.plain()) {
         .isize => .i32,
         .usize => .u32,

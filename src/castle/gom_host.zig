@@ -9,7 +9,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const c = @import("wamr");
-const gom4z = @import("gom4z");
+pub const gom4z = @import("gom4z");
 const castle = @import("castle");
 const calls = @import("calls.zig");
 const model = gom4z.model;
@@ -81,7 +81,8 @@ pub const Gom = struct {
         /// outside is kept as it was.
         quantity: units.Unit,
         ref: u32,
-        object,
+        /// Its class, with its file.
+        object: []const u8,
     };
     pub const Field = struct {
         name: []const u8,
@@ -150,6 +151,7 @@ pub const Gom = struct {
                 const x = &g.fields[f.number];
                 x.* = .{ .name = try a.dupe(u8, f.name), .holds = switch (f.type) {
                     .quantity => |q| .{ .quantity = try unitOf(a, q) },
+                    .object => |of_class| .{ .object = try a.dupe(u8, of_class) },
                     inline else => |t, tag| @unionInit(Holds, @tagName(tag), t),
                 }, .role = f.role, .number = f.number, .gom = g, .type = switch (f.type) {
                     .ref => reference,
@@ -257,15 +259,33 @@ pub const Gom = struct {
         return g.addresses.get(obj.addr());
     }
 
+    /// A field as the program reads it: what a `$derived` being worked out
+    /// reads, it depends on. For what else the host gives a program.
+    pub fn readFor(g: *Gom, obj: Obj, name: []const u8) anyerror!react.Value {
+        return if (g.deriving) |d| d.ctx.read(obj, name) else g.rt.read(obj, name);
+    }
+
+    /// The object the program has at this address.
+    pub fn at(g: *const Gom, address: u32) ?Obj {
+        return g.objects.get(address);
+    }
+
     // The program's side
 
-    /// Calls an export; its result is in `slots`.
+    /// Calls an export; its result is in `slots`. One that is stopped leaves
+    /// the program as it was called in, but for what it wrote.
     fn call(g: *Gom, name: [*:0]const u8, slots: []u32) error{Stopped}!void {
         const outer = current;
         current = g;
         defer current = outer;
-        const f = c.wasm_runtime_lookup_function(c.wasm_runtime_get_module_inst(g.env), name) orelse return error.Stopped;
-        if (!c.wasm_runtime_call_wasm(g.env, f, @intCast(slots.len), slots.ptr)) return error.Stopped;
+        const inst = c.wasm_runtime_get_module_inst(g.env);
+        const f = c.wasm_runtime_lookup_function(inst, name) orelse return error.Stopped;
+        var stack: c.wasm_global_inst_t = undefined;
+        const top: ?*u32 = if (c.wasm_runtime_get_export_global_inst(inst, "__stack_pointer", &stack)) @ptrCast(@alignCast(stack.global_data)) else null;
+        const was = if (top) |t| t.* else 0;
+        if (c.wasm_runtime_call_wasm(g.env, f, @intCast(slots.len), slots.ptr)) return;
+        if (top) |t| t.* = was;
+        return error.Stopped;
     }
 
     /// Ends the program, saying why.
@@ -405,6 +425,10 @@ pub const Gom = struct {
         const outer = g.deriving;
         g.deriving = &d;
         defer g.deriving = outer;
+        // A value this one read before may just have been stopped, brought up
+        // to date ahead of it. Left standing, that would stop this one before
+        // it read anything, and it would never be worked out again.
+        c.wasm_runtime_clear_exception(c.wasm_runtime_get_module_inst(g.env));
         var buf: [32]u8 = undefined;
         var slot = [_]u32{g.addressOf(obj) orelse return error.Stopped};
         try g.call(std.fmt.bufPrintSentinel(&buf, "gom:derive:{d}", .{f.number}, 0) catch unreachable, &slot);

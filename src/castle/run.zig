@@ -105,6 +105,13 @@ pub const Running = struct {
         return calls.typed(r, F, name);
     }
 
+    /// What its memory holds at `address`; null: that is outside it.
+    pub fn word(r: *Running, address: u32) ?u32 {
+        if (!c.wasm_runtime_validate_app_addr(r.inst, address, 4)) return null;
+        const at: *align(1) const u32 = @ptrCast(c.wasm_runtime_addr_app_to_native(r.inst, address) orelse return null);
+        return at.*;
+    }
+
     /// Tells why a call into the program did not end, and lets it go on.
     pub fn stopped(r: *Running) Writer.Error!void {
         if (c.wasm_runtime_get_exception(r.inst)) |why| if (!r.call.aborted) try env.stopped(std.mem.span(why), r.call.out);

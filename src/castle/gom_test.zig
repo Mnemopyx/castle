@@ -243,3 +243,36 @@ test "gom: set and read from outside" {
     try g.show(p, g.field(p, "tall").?, &out.writer);
     try testing.expectEqualStrings("50.8 mm, 25.4 mm; 4 in, 50.8 mm/s; 2 hand", out.written());
 }
+
+test "gom: goes on after a value that could not be worked out" {
+    const gpa = testing.allocator;
+    var out: Out = .init(gpa);
+    defer out.deinit();
+    var made = try castle.compile(gpa, start ++
+        \\class Box { constructor(public side: i32) {} }
+        \\function cut(n: i32): Box { const b = new Box(n); if (n > 5) throw new Error("too big: " + n.toString()); return b; }
+        \\@gom export class Part { n: i32 = $prop(4); times: i32 = $prop(2); box: Box = $derived(cut(this.n)); twice: i32 = $derived(this.times * this.box.side); }
+    , .{});
+    defer made.deinit();
+    try made.tell(&out.writer);
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, &out.writer)).?;
+    defer r.end();
+    const g = &r.gom;
+    const p = try g.create(0);
+    try testing.expectEqualStrings("main/Box", g.field(p, "box").?.holds.object);
+    try g.show(p, g.field(p, "twice").?, &out.writer);
+    try out.writer.writeAll("\n");
+    // Often, to see that it leaves nothing on the stack.
+    for (0..2000) |_| {
+        try g.set(p, g.field(p, "n").?, "7");
+        try testing.expectError(error.Stopped, g.show(p, g.field(p, "twice").?, &out.writer));
+        r.call.aborted = true;
+        try r.stopped();
+        // The last there was.
+        try testing.expectEqual(@as(i32, 8), std.mem.bytesToValue(i32, r.world.react.last(p, "twice").?.bytes));
+        try g.set(p, g.field(p, "n").?, "4");
+        try g.show(p, g.field(p, "twice").?, &out.writer);
+        out.shrinkRetainingCapacity(2);
+    }
+    try testing.expectEqualStrings("8\n", out.written());
+}
