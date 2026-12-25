@@ -122,9 +122,9 @@ test "more of the library is read while files are taken in" {
         .{ "d.ts", "export function d(): i32 { return 4; }" },
     } };
     var c = try castle.compile(gpa,
-        \import { a } from "./a"; import { b } from "./b"; import { c } from "./c"; import { d } from "./d";
-        \@global function __finalize(p: usize): void {}
-        \export function f(): i32 { return a() + b() + c() + d(); }
+        \\import { a } from "./a"; import { b } from "./b"; import { c } from "./c"; import { d } from "./d";
+        \\@global function __finalize(p: usize): void {}
+        \\export function f(): i32 { return a() + b() + c() + d(); }
     , .{ .reader = .{ .context = &files, .read = Files.read } });
     defer c.deinit();
     try std.testing.expect(c.wasm != null);
