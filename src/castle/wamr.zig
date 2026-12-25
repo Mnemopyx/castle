@@ -26,8 +26,10 @@ pub fn start() bool {
         while (!starting.tryLock()) std.Thread.yield() catch {};
         defer starting.unlock();
         if (program_handlers == null) {
-            program_handlers = undefined;
-            for (signals, &program_handlers.?) |s, *h| std.posix.sigaction(s, null, h);
+            // Filled in first: an optional set to undefined may read as null.
+            var before: [signals.len]std.posix.Sigaction = undefined;
+            for (signals, &before) |s, *h| std.posix.sigaction(s, null, h);
+            program_handlers = before;
         }
     }
     var args = std.mem.zeroes(c.RuntimeInitArgs);
