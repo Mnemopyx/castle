@@ -11,7 +11,7 @@ zig build -Doptimize=ReleaseSafe          # zig-out/bin/castle, and castle-compi
 zig build test                            # silent: all passed
 ```
 
-Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_wamr` (runs what it makes), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history), `wamr` (WAMR's C interface).
+Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_wamr` (runs what it makes: `run` a program, `Prompt` a statement at a time), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history), `wamr` (WAMR's C interface).
 
 ## The compiler
 
@@ -32,6 +32,7 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `stack.zig` | the stack in memory where the collector finds what functions hold |
 | `session.zig`, `show.zig` | a program written a statement at a time, and values as text |
 | `prompt.zig` | the same run by WAMR (in `castle_wamr`) |
+| `run.zig`, `env.zig` | a whole program run once, and what asc's library asks of its host (in `castle_wamr`) |
 | `analysis.zig` | what a source says about itself, for editors: its problems, what each name is, where it is used, what could be written |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |

@@ -53,6 +53,15 @@ pub const Compiled = struct {
         tree: as.Tree,
     };
 
+    /// Writes the problems, each with the line it is in.
+    pub fn tell(c: *const Compiled, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (c.problems) |p| {
+            for (c.files) |f| {
+                if (std.mem.eql(u8, f.name, p.file)) try problem(p, f.tree.source, out);
+            }
+        }
+    }
+
     pub fn deinit(c: *Compiled) void {
         for (c.files) |f| {
             var tree = f.tree;
@@ -83,4 +92,19 @@ pub fn compile(gpa: Allocator, source: []const u8, options: Options) Allocator.E
     const files = try a.alloc(Compiled.File, p.files.count());
     for (p.files.values(), files) |f, *to| to.* = .{ .name = f.name, .tree = f.tree.? };
     return .{ .files = files, .problems = p.problems.items, .wasm = bytes, .notes = notes, .arena = arena };
+}
+
+/// A problem, with the line it is in, where it is in one: a `--use` that
+/// names nothing is not.
+fn problem(p: Problem, source: []const u8, out: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (p.at.end == 0) return out.print("{f}\n", .{p});
+    const at = @min(p.at.start, source.len);
+    const start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |n| n + 1 else 0;
+    const stop = std.mem.indexOfScalarPos(u8, source, at, '\n') orelse source.len;
+    const line = std.mem.trimEnd(u8, source[start..stop], "\r");
+    try out.print("{s}:{d}:{d}: {f}\n  {s}\n  ", .{ p.file, std.mem.countScalar(u8, source[0..at], '\n') + 1, at - start + 1, p, line });
+    for (source[start..at]) |b| if (b == '\t') try out.writeByte('\t') else if (b & 0xc0 != 0x80) try out.writeByte(' ');
+    const end = @max(at + 1, @min(p.at.end, start + line.len));
+    for (at..end) |n| if (n >= source.len or source[n] & 0xc0 != 0x80) try out.writeByte('^');
+    try out.writeByte('\n');
 }

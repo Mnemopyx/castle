@@ -14,6 +14,7 @@ const c = @import("wamr");
 const as = @import("assemblyscript");
 const castle = @import("castle");
 const wamr = @import("wamr.zig");
+const env = @import("env.zig");
 const Session = castle.Session;
 const Writer = std.Io.Writer;
 
@@ -39,12 +40,6 @@ pub const Prompt = struct {
             if (l.module != null) c.wasm_runtime_unload(l.module);
             gpa.free(l.bytes);
         }
-
-        fn memory(l: *const Loaded) []u8 {
-            const m = c.wasm_runtime_get_default_memory(l.inst) orelse return &.{};
-            const p: [*]u8 = @ptrCast(c.wasm_memory_get_base_address(m) orelse return &.{});
-            return p[0..@intCast(c.wasm_memory_get_cur_page_count(m) * c.wasm_memory_get_bytes_per_page(m))];
-        }
     };
 
     /// WAMR's own, beside the one in memory.
@@ -53,14 +48,14 @@ pub const Prompt = struct {
     pub fn init(gpa: Allocator, io: std.Io, options: Session.Options) Error!Prompt {
         if (!wamr.start()) return error.NoEngine;
         errdefer c.wasm_runtime_destroy();
-        if (!c.wasm_runtime_register_natives_raw("env", &natives, natives.len)) return error.NoEngine;
-        errdefer _ = c.wasm_runtime_unregister_natives("env", &natives);
+        if (!env.register()) return error.NoEngine;
+        errdefer env.unregister();
         var why: [160]u8 = undefined;
         const base = try load(gpa, &Session.memory, null, null, &why) orelse return error.NoEngine;
         errdefer base.drop(gpa, false);
-        const env = c.wasm_runtime_create_exec_env(base.inst, stack) orelse return error.NoEngine;
-        errdefer c.wasm_runtime_destroy_exec_env(env);
-        return .{ .gpa = gpa, .io = io, .session = try .init(gpa, options), .lines = .init(gpa, .{}), .base = base, .env = env };
+        const exec = c.wasm_runtime_create_exec_env(base.inst, stack) orelse return error.NoEngine;
+        errdefer c.wasm_runtime_destroy_exec_env(exec);
+        return .{ .gpa = gpa, .io = io, .session = try .init(gpa, options), .lines = .init(gpa, .{}), .base = base, .env = exec };
     }
 
     pub fn deinit(p: *Prompt) void {
@@ -68,7 +63,7 @@ pub const Prompt = struct {
         p.base.drop(p.gpa, false);
         p.session.deinit();
         p.lines.deinit();
-        _ = c.wasm_runtime_unregister_natives("env", &natives);
+        env.unregister();
         c.wasm_runtime_destroy();
     }
 
@@ -124,41 +119,39 @@ pub const Prompt = struct {
             return false;
         };
         defer l.drop(p.gpa, true);
-        const memory = p.base.memory();
+        const memory = env.memory(p.base.inst);
         for (module.data) |d| @memcpy(memory[d.at..][0..d.bytes.len], d.bytes);
         c.wasm_runtime_set_module_inst(p.env, l.inst);
         defer c.wasm_runtime_set_module_inst(p.env, p.base.inst);
 
-        var call: Call = .{ .io = p.io, .out = out };
-        const outer = current;
-        current = &call;
-        defer current = outer;
+        var call: env.Call = .{ .io = p.io, .out = out };
+        const outer = env.current;
+        env.current = &call;
+        defer env.current = outer;
         const f = c.wasm_runtime_lookup_function(l.inst, "run").?;
         const fine = c.wasm_runtime_call_wasm(p.env, f, 0, null);
         if (call.failed) return error.WriteFailed;
         if (!fine) {
             try p.session.stopped();
             if (!call.aborted) {
-                const exception = c.wasm_runtime_get_exception(l.inst);
-                const said: []const u8 = if (exception == null) "" else std.mem.span(@as([*:0]const u8, @ptrCast(exception)));
-                const start = "Exception: ";
-                try out.print("Stopped: {s}\n", .{if (std.mem.startsWith(u8, said, start)) said[start.len..] else said});
+                const said = c.wasm_runtime_get_exception(l.inst);
+                try env.stopped(if (said == null) "" else std.mem.span(@as([*:0]const u8, @ptrCast(said))), out);
             }
             return false;
         }
         if (module.value) {
-            try p.session.show(p.base.memory(), out);
+            try p.session.show(env.memory(p.base.inst), out);
             try out.writeByte('\n');
         }
         return true;
     }
 
-    /// `parent`: whose memory it shares, `env` its; null: it has its own.
-    fn load(gpa: Allocator, wasm: []const u8, parent: c.wasm_module_inst_t, env: c.wasm_exec_env_t, why: *[160]u8) Allocator.Error!?Loaded {
+    /// `parent`: whose memory it shares, `exec` its; null: it has its own.
+    fn load(gpa: Allocator, wasm: []const u8, parent: c.wasm_module_inst_t, exec: c.wasm_exec_env_t, why: *[160]u8) Allocator.Error!?Loaded {
         // WAMR keeps the bytes, and writes in them.
         var l: Loaded = .{ .bytes = try gpa.dupe(u8, wasm) };
         l.module = c.wasm_runtime_load(l.bytes.ptr, @intCast(l.bytes.len), why, why.len);
-        if (l.module != null) l.inst = wasm_runtime_instantiate_internal(l.module, parent, env, stack, 0, 0, why, why.len);
+        if (l.module != null) l.inst = wasm_runtime_instantiate_internal(l.module, parent, exec, stack, 0, 0, why, why.len);
         if (l.inst != null) return l;
         l.drop(gpa, parent != null);
         return null;
@@ -191,89 +184,3 @@ pub const Prompt = struct {
 // looked at again when WAMR's version changes.
 extern fn wasm_runtime_instantiate_internal(module: c.wasm_module_t, parent: c.wasm_module_inst_t, env: c.wasm_exec_env_t, stack_size: u32, heap_size: u32, max_pages: u32, why: [*]u8, why_len: u32) c.wasm_module_inst_t;
 extern fn wasm_runtime_deinstantiate_internal(inst: c.wasm_module_inst_t, shares: bool) void;
-
-/// What functions of the host need of the statement that is running.
-const Call = struct { io: std.Io, out: *Writer, aborted: bool = false, failed: bool = false };
-threadlocal var current: *Call = undefined;
-
-var natives = [_]c.NativeSymbol{
-    native("abort", abort, "(iiii)"),
-    native("trace", trace, "(iiFFFFF)"),
-    native("seed", seed, "()F"),
-    native("console.log", log, "(i)"),
-    native("console.info", log, "(i)"),
-    native("console.debug", log, "(i)"),
-    native("console.warn", log, "(i)"),
-    native("console.error", log, "(i)"),
-    native("Date.now", now, "()F"),
-    native("performance.now", elapsed, "()F"),
-};
-
-fn native(name: [*:0]const u8, f: *const fn (c.wasm_exec_env_t, [*]u64) callconv(.c) void, signature: [*:0]const u8) c.NativeSymbol {
-    return .{ .symbol = name, .func_ptr = @ptrCast(@constCast(f)), .signature = signature };
-}
-
-fn memoryOf(env: c.wasm_exec_env_t) []const u8 {
-    const l: Prompt.Loaded = .{ .bytes = &.{}, .inst = c.wasm_runtime_get_module_inst(env) };
-    return l.memory();
-}
-
-fn say(env: c.wasm_exec_env_t, at: u64) Writer.Error!void {
-    return castle.show.text(.{ .memory = memoryOf(env), .out = current.out }, @truncate(at), false);
-}
-
-fn ended(result: Writer.Error!void) void {
-    result catch {
-        current.failed = true;
-    };
-}
-
-fn abort(env: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    current.aborted = true;
-    ended(tellAbort(env, slots));
-    c.wasm_runtime_set_exception(c.wasm_runtime_get_module_inst(env), "abort");
-}
-fn tellAbort(env: c.wasm_exec_env_t, slots: [*]u64) Writer.Error!void {
-    const out = current.out;
-    try out.writeAll("Stopped");
-    if (@as(u32, @truncate(slots[0])) != 0) {
-        try out.writeAll(": ");
-        try say(env, slots[0]);
-    }
-    if (@as(u32, @truncate(slots[1])) != 0) {
-        try out.writeAll(" (");
-        try say(env, slots[1]);
-        try out.print(", line {d}, column {d})", .{ @as(u32, @truncate(slots[2])), @as(u32, @truncate(slots[3])) });
-    }
-    try out.writeByte('\n');
-}
-
-fn trace(env: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    ended(tellTrace(env, slots));
-}
-fn tellTrace(env: c.wasm_exec_env_t, slots: [*]u64) Writer.Error!void {
-    try current.out.writeAll("trace: ");
-    try say(env, slots[0]);
-    const n: u32 = @truncate(slots[1]);
-    for (0..@min(n, 5)) |i| try current.out.print("{s}{d}", .{ if (i == 0) " " else ", ", @as(f64, @bitCast(slots[2 + i])) });
-    try current.out.writeByte('\n');
-}
-
-fn log(env: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    ended(say(env, slots[0]));
-    ended(current.out.writeByte('\n'));
-}
-
-fn seed(_: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    var bytes: [8]u8 = undefined;
-    current.io.random(&bytes);
-    slots[0] = @bitCast(@as(f64, @floatFromInt(std.mem.readInt(u32, bytes[0..4], .little))));
-}
-
-fn now(_: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    slots[0] = @bitCast(@as(f64, @floatFromInt(std.Io.Clock.real.now(current.io).toMilliseconds())));
-}
-
-fn elapsed(_: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
-    slots[0] = @bitCast(@as(f64, @floatFromInt(std.Io.Clock.awake.now(current.io).nanoseconds)) / 1e6);
-}

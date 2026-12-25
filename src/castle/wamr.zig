@@ -7,6 +7,7 @@ const Engine = castle.Engine;
 const Frame = castle.Frame;
 
 pub const Prompt = @import("prompt.zig").Prompt;
+pub const run = @import("run.zig").run;
 
 /// Set before the first formula is compiled: WAMR's interpreter, where it
 /// would use its Fast JIT.
@@ -249,4 +250,5 @@ fn native(comptime i: castle.Import) type {
 test {
     _ = @import("wamr_test.zig");
     _ = @import("prompt_test.zig");
+    _ = @import("run.zig");
 }

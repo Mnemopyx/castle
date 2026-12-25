@@ -9,6 +9,8 @@ pub const help =
     \\  castle <file.ts> -o <file.wasm>
     \\                    compiles a file, with those it imports, to one module
     \\      -O                   faster and smaller
+    \\      --lib <folder>       has files that are imported by name alone:
+    \\                           import { x } from "shapes"
     \\      --use <name>=<what>  in every file `name` is what is declared as `what`,
     \\                           for example abort=host/stopped
     \\      --runtime <which>    incremental (the usual), minimal or stub
@@ -19,18 +21,33 @@ pub const help =
     \\
 ;
 
-/// Files from the current folder.
-pub fn reader(io: *const std.Io) castle.Reader {
-    return .{ .context = @ptrCast(@constCast(io)), .read = read };
-}
+/// Files from the current folder; what is imported by its name alone, from
+/// the folders of `libraries`.
+pub const Folders = struct {
+    io: std.Io,
+    libraries: []const []const u8 = &.{},
 
-fn read(context: ?*anyopaque, a: Allocator, path: []const u8) Allocator.Error!?[]const u8 {
-    const io: *const std.Io = @ptrCast(@alignCast(context.?));
-    return std.Io.Dir.cwd().readFileAlloc(io.*, path, a, .unlimited) catch |e| switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => null,
-    };
-}
+    pub fn reader(f: *const Folders) castle.Reader {
+        return .{ .context = @ptrCast(@constCast(f)), .read = read };
+    }
+
+    fn read(context: ?*anyopaque, a: Allocator, path: []const u8) Allocator.Error!?[]const u8 {
+        const f: *const Folders = @ptrCast(@alignCast(context.?));
+        const start = "~lib/";
+        if (!std.mem.startsWith(u8, path, start)) return f.file(a, path);
+        for (f.libraries) |l| {
+            if (try f.file(a, try std.fs.path.join(a, &.{ l, path[start.len..] }))) |text| return text;
+        }
+        return null;
+    }
+
+    fn file(f: *const Folders, a: Allocator, path: []const u8) Allocator.Error!?[]const u8 {
+        return std.Io.Dir.cwd().readFileAlloc(f.io, path, a, .unlimited) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
+    }
+};
 
 /// Does what `args` (without the program's name) ask for; whether all went
 /// well. What did not is told in `out`.
@@ -39,13 +56,15 @@ pub fn run(gpa: Allocator, io: std.Io, args: []const []const u8, out: *std.Io.Wr
     defer arena.deinit();
     const a = arena.allocator();
     var uses: std.ArrayList(castle.Use) = .empty;
-    var options: castle.Options = .{ .reader = reader(&io) };
+    var libraries: std.ArrayList([]const u8) = .empty;
+    var folders: Folders = .{ .io = io };
+    var options: castle.Options = .{ .reader = folders.reader() };
     var source: ?[]const u8 = null;
     var to: ?[]const u8 = null;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        const flag = std.meta.stringToEnum(enum { @"-o", @"-O", @"--use", @"--runtime", @"--export-runtime", @"--no-assert" }, arg) orelse {
+        const flag = std.meta.stringToEnum(enum { @"-o", @"-O", @"--lib", @"--use", @"--runtime", @"--export-runtime", @"--no-assert" }, arg) orelse {
             if (std.mem.startsWith(u8, arg, "-")) return refused(out, "{s}: not an option", .{arg});
             if (source != null) return refused(out, "{s}: one file at a time", .{arg});
             source = arg;
@@ -61,6 +80,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: []const []const u8, out: *std.Io.Wr
                 const x = args[i];
                 switch (flag) {
                     .@"-o" => to = x,
+                    .@"--lib" => try libraries.append(a, x),
                     .@"--runtime" => options.runtime = std.meta.stringToEnum(castle.Runtime, x) orelse
                         return refused(out, "{s}: not a runtime", .{x}),
                     else => {
@@ -77,13 +97,10 @@ pub fn run(gpa: Allocator, io: std.Io, args: []const []const u8, out: *std.Io.Wr
     const text = cwd.readFileAlloc(io, path, a, .unlimited) catch |e| return refused(out, "{s}: {t}", .{ path, e });
     options.name = path;
     options.uses = uses.items;
+    folders.libraries = libraries.items;
     var made = try castle.compile(gpa, text, options);
     defer made.deinit();
-    for (made.problems) |p| {
-        for (made.files) |f| {
-            if (std.mem.eql(u8, f.name, p.file)) try problem(p, f.tree.source, out);
-        }
-    }
+    try made.tell(out);
     const bytes = made.wasm orelse return false;
     cwd.writeFile(io, .{ .sub_path = wasm, .data = bytes }) catch |e| return refused(out, "{s}: {t}", .{ wasm, e });
     return true;
@@ -92,19 +109,4 @@ pub fn run(gpa: Allocator, io: std.Io, args: []const []const u8, out: *std.Io.Wr
 fn refused(out: *std.Io.Writer, comptime why: []const u8, args: anytype) !bool {
     try out.print("castle: " ++ why ++ "\n", args);
     return false;
-}
-
-/// A problem, with the line it is in, where it is in one: a `--use` that
-/// names nothing is not.
-fn problem(p: castle.Problem, source: []const u8, out: *std.Io.Writer) !void {
-    if (p.at.end == 0) return out.print("castle: {f}\n", .{p});
-    const at = @min(p.at.start, source.len);
-    const start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |n| n + 1 else 0;
-    const stop = std.mem.indexOfScalarPos(u8, source, at, '\n') orelse source.len;
-    const line = std.mem.trimEnd(u8, source[start..stop], "\r");
-    try out.print("{s}:{d}:{d}: {f}\n  {s}\n  ", .{ p.file, std.mem.countScalar(u8, source[0..at], '\n') + 1, at - start + 1, p, line });
-    for (source[start..at]) |b| if (b == '\t') try out.writeByte('\t') else if (b & 0xc0 != 0x80) try out.writeByte(' ');
-    const end = @max(at + 1, @min(p.at.end, start + line.len));
-    for (at..end) |n| if (n >= source.len or source[n] & 0xc0 != 0x80) try out.writeByte('^');
-    try out.writeByte('\n');
 }

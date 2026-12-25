@@ -54,8 +54,8 @@ pub fn main(init: std.process.Init) !u8 {
     const input = std.Io.File.stdin();
     var in_buf: [64 * 1024]u8 = undefined;
     var reader = input.readerStreaming(init.io, &in_buf);
-    const io = init.io;
-    var prompt: Prompt = try .init(init.gpa, init.io, .{ .reader = files.reader(&io) });
+    const folder: files.Folders = .{ .io = init.io };
+    var prompt: Prompt = try .init(init.gpa, init.io, .{ .reader = folder.reader() });
     defer prompt.deinit();
     const asks = input.isTty(init.io) catch false;
     if (asks) try out.writeAll("AssemblyScript. .exit ends.\n");
