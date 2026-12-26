@@ -124,7 +124,7 @@ pub const Gom = struct {
             return f.holds == .quantity or f.holds == .number;
         }
     };
-    const Deriving = struct { obj: Obj, field: u32, out: []u8, done: bool = false, ctx: *react.Ctx };
+    const Deriving = struct { obj: Obj, field: u32, out: []u8, done: bool = false, ctx: *react.Ctx, outer: ?*const Deriving };
 
     /// Defines what `of` describes in `rt`'s type table.
     pub fn init(g: *Gom, gpa: Allocator, rt: *gom4z.React, of: Description) Error!void {
@@ -263,6 +263,15 @@ pub const Gom = struct {
     /// reads, it depends on. For what else the host gives a program.
     pub fn readFor(g: *Gom, obj: Obj, name: []const u8) anyerror!react.Value {
         return if (g.deriving) |d| d.ctx.read(obj, name) else g.rt.read(obj, name);
+    }
+
+    /// Whether this `$derived` field is being worked out now, be it for
+    /// another. The host learns of no other end when the program is stopped
+    /// in the middle of it.
+    pub fn working(g: *const Gom, obj: Obj, name: []const u8) bool {
+        var at_: ?*const Deriving = g.deriving;
+        while (at_) |d| : (at_ = d.outer) if (d.obj.addr() == obj.addr() and std.mem.eql(u8, g.fields[d.field].name, name)) return true;
+        return false;
     }
 
     /// The object the program has at this address.
@@ -421,7 +430,7 @@ pub const Gom = struct {
     fn derive(ctx: ?*anyopaque, in: *react.Ctx, obj: Obj, out: []u8) anyerror!void {
         const f: *const Field = @ptrCast(@alignCast(ctx));
         const g = f.gom;
-        var d: Deriving = .{ .obj = obj, .field = f.number, .out = out, .ctx = in };
+        var d: Deriving = .{ .obj = obj, .field = f.number, .out = out, .ctx = in, .outer = g.deriving };
         const outer = g.deriving;
         g.deriving = &d;
         defer g.deriving = outer;
