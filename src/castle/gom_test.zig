@@ -228,11 +228,11 @@ test "gom: set and read from outside" {
     try testing.expectError(error.BadNumber, g.set(p, g.field(p, "holes").?, "x"));
     try g.set(p, g.field(p, "holes").?, "2");
     try g.show(p, g.field(p, "pitch").?, &out.writer);
-    const runs = r.world.react.runs;
+    const runs = r.world.cx.counts.runs;
     try g.set(p, g.field(p, "holes").?, "4");
     try out.writer.writeAll(", ");
     try g.show(p, g.field(p, "pitch").?, &out.writer);
-    try testing.expectEqual(runs + 1, r.world.react.runs);
+    try testing.expectEqual(runs + 1, r.world.cx.counts.runs);
     // As it was given, and as it is read.
     try out.writer.writeAll("; ");
     try g.show(p, g.field(p, "width").?, &out.writer);
@@ -269,7 +269,7 @@ test "gom: goes on after a value that could not be worked out" {
         r.call.aborted = true;
         try r.stopped();
         // The last there was.
-        try testing.expectEqual(@as(i32, 8), std.mem.bytesToValue(i32, r.world.react.last(p, "twice").?.bytes));
+        try testing.expectEqual(@as(i32, 8), std.mem.bytesToValue(i32, r.world.cx.last(p, "twice").?.bytes));
         try g.set(p, g.field(p, "n").?, "4");
         try g.show(p, g.field(p, "twice").?, &out.writer);
         out.shrinkRetainingCapacity(2);

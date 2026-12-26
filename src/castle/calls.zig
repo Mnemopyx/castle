@@ -287,8 +287,8 @@ pub const Function = struct {
 
     fn run(f: *const Function, slots: []u32, n: usize, args: usize) error{Stopped}!void {
         const r = f.r;
-        r.world.txns.begin();
-        defer r.world.txns.end();
+        r.world.cx.txns.begin();
+        defer r.world.cx.txns.end();
         if (f.count) |count| {
             var told = [_]u32{@intCast(args)};
             if (!c.wasm_runtime_call_wasm(r.env, count, 1, &told)) return error.Stopped;

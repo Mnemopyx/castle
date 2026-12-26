@@ -22,24 +22,23 @@ const Quantity = units.Quantity;
 
 pub const Error = react.Error || model.Error || units.Error || error{ Stopped, NoEngine };
 
-/// gom4z's registry, transactions and reactive layer, where the caller has
-/// none of its own to share. It must not move.
+/// gom4z's registry, the reactive layer's definitions and one context over
+/// them, where the caller has none of its own to share. It must not move.
 pub const World = struct {
     registry: gom4z.Registry = .{},
-    txns: gom4z.Txns = undefined,
     react: gom4z.React = undefined,
+    /// Its objects' transactions and reactive state.
+    cx: gom4z.Context = undefined,
 
-    pub fn init(w: *World, gpa: Allocator) Allocator.Error!void {
-        w.registry = .{};
-        w.txns = .{ .r = &w.registry, .al = gpa };
-        w.txns.attach();
-        w.react = .{ .r = &w.registry, .al = gpa, .txns = &w.txns };
-        try w.react.attach();
+    pub fn init(w: *World, gpa: Allocator) void {
+        w.registry = .{ .structure_guard = true };
+        w.react = .{ .r = &w.registry, .al = gpa };
+        w.cx = .init(&w.react, gpa);
     }
     pub fn deinit(w: *World) void {
-        const gpa = w.txns.al;
+        const gpa = w.react.al;
+        w.cx.deinit();
         w.react.deinit();
-        w.txns.deinit();
         w.registry.deinit(gpa);
     }
 };
@@ -52,7 +51,8 @@ pub const Gom = struct {
     gpa: Allocator,
     /// The classes' names and what else lives as long as they do.
     arena: std.heap.ArenaAllocator,
-    rt: *gom4z.React,
+    /// Where its objects live; its classes are defined in `cx.rt`.
+    cx: *gom4z.Context,
     classes: []Class = &.{},
     fields: []Field = &.{},
     objects: std.AutoArrayHashMapUnmanaged(u32, Obj) = .empty,
@@ -95,7 +95,7 @@ pub const Gom = struct {
         max: ?[]const u8 = null,
 
         fn cell(f: *const Field, class: TypeId) *react.Cell {
-            const rt = f.gom.rt;
+            const rt = f.gom.cx.rt;
             return &rt.cells.items[rt.findCell(class, f.name).?];
         }
         /// "10 mm to 200 mm"; empty: it has none.
@@ -127,8 +127,9 @@ pub const Gom = struct {
     const Deriving = struct { obj: Obj, field: u32, out: []u8, done: bool = false, ctx: *react.Ctx, outer: ?*const Deriving };
 
     /// Defines what `of` describes in `rt`'s type table.
-    pub fn init(g: *Gom, gpa: Allocator, rt: *gom4z.React, of: Description) Error!void {
-        g.* = .{ .gpa = gpa, .arena = .init(gpa), .rt = rt };
+    pub fn init(g: *Gom, gpa: Allocator, cx: *gom4z.Context, of: Description) Error!void {
+        g.* = .{ .gpa = gpa, .arena = .init(gpa), .cx = cx };
+        const rt = cx.rt;
         errdefer g.arena.deinit();
         const a = g.arena.allocator();
         const r = rt.r;
@@ -186,7 +187,7 @@ pub const Gom = struct {
 
     /// Before the module's instance goes; its objects go with it.
     pub fn deinit(g: *Gom) void {
-        const t = g.rt.txns;
+        const t = &g.cx.txns;
         t.begin();
         for (g.objects.values()) |o| t.destroy(o) catch {};
         t.end();
@@ -201,8 +202,8 @@ pub const Gom = struct {
     pub fn create(g: *Gom, k: u32) Error!Obj {
         var buf: [32]u8 = undefined;
         var slots = [_]u32{0};
-        g.rt.txns.begin();
-        defer g.rt.txns.end();
+        g.cx.txns.begin();
+        defer g.cx.txns.end();
         try g.call(std.fmt.bufPrintSentinel(&buf, "gom:new:{d}", .{k}, 0) catch unreachable, &slots);
         return g.objects.get(slots[0]) orelse error.Stopped;
     }
@@ -223,7 +224,7 @@ pub const Gom = struct {
         var room: [16]u8 align(16) = undefined;
         const bytes = switch (f.holds) {
             .quantity => |own| blk: {
-                const was = std.mem.bytesToValue(Quantity, (g.rt.read(obj, f.name) catch return error.Stopped).bytes);
+                const was = std.mem.bytesToValue(Quantity, (g.cx.read(obj, f.name) catch return error.Stopped).bytes);
                 const q = try Quantity.parse(text, was.unit);
                 if (!q.dim().eql(own.dim())) return error.DimensionMismatch;
                 room = raw(q);
@@ -243,14 +244,14 @@ pub const Gom = struct {
             },
             else => return error.WrongType,
         };
-        g.rt.txns.begin();
-        defer g.rt.txns.end();
-        try g.rt.write(obj, f.name, f.type, bytes);
+        g.cx.txns.begin();
+        defer g.cx.txns.end();
+        try g.cx.write(obj, f.name, f.type, bytes);
     }
 
     /// Writes a field's value, up to date.
     pub fn show(g: *Gom, obj: Obj, f: *const Field, w: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
-        const v = g.rt.read(obj, f.name) catch return error.Stopped;
+        const v = g.cx.read(obj, f.name) catch return error.Stopped;
         try f.write(v.bytes, w);
     }
 
@@ -262,7 +263,7 @@ pub const Gom = struct {
     /// A field as the program reads it: what a `$derived` being worked out
     /// reads, it depends on. For what else the host gives a program.
     pub fn readFor(g: *Gom, obj: Obj, name: []const u8) anyerror!react.Value {
-        return if (g.deriving) |d| d.ctx.read(obj, name) else g.rt.read(obj, name);
+        return if (g.deriving) |d| d.ctx.read(obj, name) else g.cx.read(obj, name);
     }
 
     /// Whether this `$derived` field is being worked out now, be it for
@@ -340,19 +341,19 @@ pub const Gom = struct {
         try g.call("__pin", &pin);
         try g.objects.ensureUnusedCapacity(g.gpa, 1);
         try g.addresses.ensureUnusedCapacity(g.gpa, 1);
-        const t = g.rt.txns;
+        const t = &g.cx.txns;
         t.begin();
         defer t.end();
         const obj = try t.create(g.classes[@as(u32, @truncate(slots[1]))].type);
         g.objects.putAssumeCapacity(address, obj);
         g.addresses.putAssumeCapacity(obj.addr(), address);
-        try g.rt.track(obj);
+        try g.cx.track(obj);
     }
 
     fn get(g: *Gom, slots: [*]u64) ?struct { *const Field, []const u8 } {
         const obj = g.objectAt(slots[0]) orelse return null;
         const f = &g.fields[@as(u32, @truncate(slots[1]))];
-        const v = (if (g.deriving) |d| d.ctx.read(obj, f.name) else g.rt.read(obj, f.name)) catch |e| {
+        const v = (if (g.deriving) |d| d.ctx.read(obj, f.name) else g.cx.read(obj, f.name)) catch |e| {
             g.failed(f, null, e);
             return null;
         };
@@ -386,17 +387,17 @@ pub const Gom = struct {
             d.done = true;
             return;
         }
-        const t = g.rt.txns;
+        const t = &g.cx.txns;
         t.begin();
         defer t.end();
         if (f.holds == .ref) {
             const to = std.mem.bytesToValue(gom4z.RefSlot, v).get();
-            if (f.role != .plain) return g.rt.writeRef(obj, f.name, to);
-            return t.setRef(obj, @ptrCast(@alignCast(g.rt.r.fieldOf(obj, f.name).?.ptr)), to);
+            if (f.role != .plain) return g.cx.writeRef(obj, f.name, to);
+            return t.setRef(obj, @ptrCast(@alignCast(g.cx.rt.r.fieldOf(obj, f.name).?.ptr)), to);
         }
         if (f.holds == .object) try g.hold(obj, f, v);
-        if (f.role != .plain) return g.rt.write(obj, f.name, f.type, v);
-        @memcpy(@as([*]u8, @ptrCast(g.rt.r.fieldOf(obj, f.name).?.ptr)), v);
+        if (f.role != .plain) return g.cx.write(obj, f.name, f.type, v);
+        @memcpy(@as([*]u8, @ptrCast(g.cx.rt.r.fieldOf(obj, f.name).?.ptr)), v);
     }
 
     /// The program's collector leaves alone what a field here holds, and

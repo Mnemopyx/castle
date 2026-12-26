@@ -55,8 +55,8 @@ pub const Running = struct {
         env.current = &r.call;
         errdefer r.end();
         r.bytes = try gpa.dupe(u8, wasm);
-        try r.world.init(gpa);
-        r.gom.init(gpa, &r.world.react, of) catch |e| {
+        r.world.init(gpa);
+        r.gom.init(gpa, &r.world.cx, of) catch |e| {
             r.world.deinit();
             return if (e == error.OutOfMemory) error.OutOfMemory else error.NoEngine;
         };
@@ -80,9 +80,9 @@ pub const Running = struct {
             return null;
         }
         // The statements are the module's start: an instance has run them.
-        r.world.txns.begin();
+        r.world.cx.txns.begin();
         r.inst = c.wasm_runtime_instantiate(r.module, stack, 0, &why, why.len);
-        r.world.txns.end();
+        r.world.cx.txns.end();
         if (r.call.failed) return error.WriteFailed;
         if (r.inst == null) {
             if (!r.call.aborted) try env.stopped(std.mem.sliceTo(&why, 0), out);
