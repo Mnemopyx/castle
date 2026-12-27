@@ -436,7 +436,7 @@ pub const Analysis = struct {
         var w: Walk = .{ .x = x, .a = a, .file = f, .space = &f.element, .stop = at };
         w.walk(f.tree.?.root);
         if (w.failed) return error.OutOfMemory;
-        var out: Items = .{ .x = x, .a = a };
+        var out: Items = .{ .x = x, .a = a, .file = f };
         const found = w.found orelse return &.{};
         switch (found) {
             .declaration => {},
@@ -484,6 +484,8 @@ pub const Analysis = struct {
     const Items = struct {
         x: *Analysis,
         a: Allocator,
+        /// Where they are for: another file's private members are not.
+        file: *const File,
         list: std.ArrayList(Item) = .empty,
         seen: std.StringHashMapUnmanaged(void) = .empty,
 
@@ -502,6 +504,7 @@ pub const Analysis = struct {
         }
 
         fn element(o: *Items, name: []const u8, e: *const Element) Error!void {
+            if (!e.isPublic() and e.file != o.file) return;
             if (placeOf(e)) |place| return o.declared(name, place);
             try o.add(.{ .name = name, .kind = switch (e.what) {
                 .global => .constant,
