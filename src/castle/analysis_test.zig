@@ -127,6 +127,8 @@ test "of several versions, the one that is called" {
     try expectHover(two ++ "¦f(1);", "function f(x: i32): i32", "Of one.");
     try expectUses(two ++ "f(1); ¦f(\"a\");\nf(\"b\");", &.{ 4, 5, 6 });
     try expectHover("import { mm } from \"gom4z\";\nconst ¦w = 60 * mm;", "const w: f64<mm>", "");
+    try expectHover("import { mm, deg, Transform2, Point2 } from \"gom4z\";\nconst ¦p = Transform2.rotate(30 * deg) * new Point2(5 * mm);", "const p: ~lib/gom4z/Point2", "");
+    try expectItems("import { deg, Transform3, Direction3 } from \"gom4z\";\nTransform3.rotate(new Direction3(1), 5 * deg).¦;", &.{ "inverse", "about", "det", "at" }, &.{ "axu", "identity" });
 }
 
 test "where names are used" {

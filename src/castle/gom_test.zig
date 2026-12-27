@@ -276,3 +276,93 @@ test "gom: goes on after a value that could not be worked out" {
     }
     try testing.expectEqualStrings("8\n", out.written());
 }
+
+const shapes = "import { $prop, $derived, mm, cm, inch, deg, rad, Length, convert, Point2, Point3, Direction2, Direction3, Transform2, Transform3 } from \"gom4z\";\n";
+
+test "transforms: the right one first, points moved, directions not" {
+    try check.says(shapes ++
+        \\const place = Transform2.translate(60 * mm, 0) * Transform2.rotate(90 * deg);
+        \\console.log(`${place * new Point2(10 * mm, 0)} ${place * new Direction2(1, 0)} ${place}`);
+        \\console.log(`${Transform2.rotate(90 * deg) * Transform2.translate(60 * mm, 0) * new Point2(10 * mm, 0)}`);
+        \\const p = new Point2(5 * mm, convert<mm>(1 * inch)), t = Transform2.rotate(0.3 * rad).about(p) * Transform2.scale(2, -0.5) * Transform2.skew(20 * deg, 0 * deg);
+        \\const back = t.inverse() * (t * p);
+        \\console.log((Math.abs(back.x - p.x) < 1e-9 * mm && Math.abs(back.y - p.y) < 1e-9 * mm).toString() + ` ${Math.round(t.det * 1000)} ${t.rigid()} ${place.rigid()} ${Transform2.scale(1, 0).valid}`);
+        \\const x = Transform3.rotate(new Direction3(2, 0, 0), 90 * deg), z = Transform3.rotate(new Direction3(0, 0, 1), 90 * deg);
+        \\console.log(`${z * x * new Direction3(0, 1, 0)} ${x * z * z * new Direction3(1)} ${(z * x).inverse() * (z * x) * new Point3(1 * mm, 2 * mm, 3 * mm)}`);
+        \\console.log(`${Transform3.frame(new Point3(0, 0, 8 * mm), new Direction3(1, 0, 1), new Direction3(0, 0, 5))}`);
+        \\console.log(`${offsetof<Point2>()} ${offsetof<Point3>()} ${offsetof<Direction2>()} ${offsetof<Direction3>()} ${offsetof<Transform2>()} ${offsetof<Transform3>()}`);
+        \\console.log(`${place.in3() * new Point3(10 * mm, 0, 4 * mm)}`);
+    ,
+        \\(60.0, 10.0) mm (0.0, 1.0) x (0.0, 1.0), y (-1.0, 0.0), at (60.0, 0.0) mm
+        \\(0.0, 70.0) mm
+        \\true -1000.0 false true false
+        \\(0.0, 0.0, 1.0) (-1.0, 0.0, 0.0) (1.0, 2.0, 3.0) mm
+        \\x (1.0, 0.0, 0.0), y (0.0, 1.0, 0.0), z (0.0, 0.0, 1.0), at (0.0, 0.0, 8.0) mm
+        \\32 48 16 24 64 120
+        \\(60.0, 10.0, 4.0) mm
+        \\
+    );
+}
+
+test "transforms: what is wrong" {
+    try check.wrong(shapes ++
+        \\const t = Transform2.rotate(30 * deg);
+        \\t * new Point3();
+        \\new Point2() * t;
+        \\Transform2.translate(2 * inch, 0);
+        \\Transform2.rotate(30 * mm);
+        \\t.at.x = 5 * mm;
+        \\@gom export class Tile { at: Point2 = $prop(new Point2(), new Point2()); }
+    ,
+        \\Operator '*' cannot be applied to types '~lib/gom4z/Transform2' and '~lib/gom4z/Point3'.
+        \\Operator '*' cannot be applied to types '~lib/gom4z/Point2' and '~lib/gom4z/Transform2'.
+        \\Type 'f64<inch>' is not assignable to type 'f64<mm>'.
+        \\User-defined: "This takes an angle."
+        \\Cannot assign to '~lib/gom4z/Point2#x' because it is a constant or a read-only property.
+        \\Expected 1 arguments, but got 2.
+        \\
+    );
+}
+
+test "transforms: as fields, gom4z's own values" {
+    const gom4z = @import("gom4z");
+    const units = gom4z.units;
+    const gpa = testing.allocator;
+    var made = try castle.compile(gpa, shapes ++
+        \\@gom export class Tile {
+        \\  place: Transform2 = $prop(Transform2.translate(60 * mm, 5 * mm) * Transform2.rotate(90 * deg));
+        \\  stand: Transform3 = $prop(new Transform3());
+        \\  corner: Point2 = $derived(this.place * new Point2(10 * mm, 0));
+        \\  up: Direction3 = $derived(this.stand * new Direction3(0, 0, 1));
+        \\}
+    , .{});
+    defer made.deinit();
+    try testing.expect(made.wasm != null);
+    var out: Out = .init(gpa);
+    defer out.deinit();
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, &out.writer)).?;
+    defer r.end();
+    const g = &r.gom;
+    const tile = try g.create(0);
+    const Show = struct {
+        fn is(o: *Out, h: anytype, obj: anytype, name: []const u8, want: []const u8) !void {
+            o.clearRetainingCapacity();
+            try h.show(obj, h.field(obj, name).?, &o.writer);
+            try testing.expectEqualStrings(want, o.written());
+        }
+    };
+    // What the program wrote is a Transform2 where gom4z has it.
+    const place = std.mem.bytesToValue(gom4z.Transform2, (try g.cx.read(tile, "place")).bytes);
+    try testing.expect(place.eql(gom4z.Transform2.translate(.of(60, units.mm), .of(5, units.mm)).mul(.rotate(.of(90, units.deg))), 0));
+    try Show.is(&out, g, tile, "corner", "(60 mm, 15 mm)");
+    // And what the host writes, the program reads, in its own unit.
+    g.cx.txns.begin();
+    defer g.cx.txns.end();
+    const moved: gom4z.Transform2 = .translate(.of(1, units.inch), .of(0, units.mm));
+    try g.cx.write(tile, "place", g.field(tile, "place").?.type, std.mem.asBytes(&moved));
+    try Show.is(&out, g, tile, "place", "x (1, 0), y (0, 1), at (1 in, 0 mm)");
+    try Show.is(&out, g, tile, "corner", "(35.4 mm, 0 mm)");
+    const stand = gom4z.Transform3.frame(.of(.{ 1, 2, 3 }, units.cm), .{ .y = 1 }, .{ .x = 1 }).?;
+    try g.cx.write(tile, "stand", g.field(tile, "stand").?.type, std.mem.asBytes(&stand));
+    try Show.is(&out, g, tile, "up", "(1, 0, 0)");
+}

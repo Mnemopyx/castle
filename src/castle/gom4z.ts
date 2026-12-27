@@ -135,3 +135,270 @@ namespace UnitMath {
 @inline function plain_floor<N>(x: N): N { return floor<N>(x); }
 @inline function plain_ceil<N>(x: N): N { return ceil<N>(x); }
 @inline function plain_trunc<N>(x: N): N { return trunc<N>(x); }
+
+// Points, directions and transforms, in the plane and in space: gom4z's
+// (`transform.zig` there), as they lie in its memory, so that a host reads
+// one where a program has it. A length is a number and the number of its
+// unit there; a program's are in millimetres. None changes once made.
+//
+// `a * b` is `b` first, then `a`; `a * p` is where a point goes, `a * d`
+// where a direction points then: turned and scaled, never moved.
+
+/** gom4z's number for `mm`. */
+const MM: u32 = 1;
+
+/** [cos, sin], exact at the quarter turns. */
+@inline function turnOf<U>(a: f64<U>): Direction2 {
+  if (!sameKind<U, rad>()) { ERROR("This takes an angle."); return new Direction2(); }
+  const q = (convert<deg>(a) as f64) / 90;
+  if (q == Math.round(q)) {
+    const k = q - 4 * Math.floor(q / 4);
+    return k == 0 ? new Direction2(1, 0) : k == 1 ? new Direction2(0, 1) : k == 2 ? new Direction2(-1, 0) : new Direction2(0, -1);
+  }
+  const r = convert<rad>(a) as f64;
+  return new Direction2(Math.cos(r), Math.sin(r));
+}
+
+/** A place in the plane. */
+export class Point2 {
+  readonly x: Length;
+  private xu: u32 = MM;
+  readonly y: Length;
+  private yu: u32 = MM;
+  private end: u32 = 0;
+  constructor(x: Length = 0, y: Length = 0) { this.x = x; this.y = y; }
+  toString(): string { return `(${this.x}, ${this.y}) mm`; }
+}
+
+/** A place in space. */
+export class Point3 {
+  readonly x: Length;
+  private xu: u32 = MM;
+  readonly y: Length;
+  private yu: u32 = MM;
+  readonly z: Length;
+  private zu: u32 = MM;
+  private end: u32 = 0;
+  constructor(x: Length = 0, y: Length = 0, z: Length = 0) { this.x = x; this.y = y; this.z = z; }
+  toString(): string { return `(${this.x}, ${this.y}, ${this.z}) mm`; }
+}
+
+/** A direction in the plane: numbers, not a place. */
+export class Direction2 {
+  constructor(readonly x: f64 = 0, readonly y: f64 = 0) {}
+  dot(d: Direction2): f64 { return this.x * d.x + this.y * d.y; }
+  get length(): f64 { return Math.sqrt(this.dot(this)); }
+  /** The same way, 1 long. */
+  unit(): Direction2 {
+    const l = this.length;
+    if (!(l > 1e-12) || !isFinite(l)) throw new Error("This direction points nowhere.");
+    return new Direction2(this.x / l, this.y / l);
+  }
+  toString(): string { return `(${this.x}, ${this.y})`; }
+}
+
+/** A direction in space. */
+export class Direction3 {
+  constructor(readonly x: f64 = 0, readonly y: f64 = 0, readonly z: f64 = 0) {}
+  dot(d: Direction3): f64 { return this.x * d.x + this.y * d.y + this.z * d.z; }
+  /** Square to both: x × y = z. */
+  cross(d: Direction3): Direction3 {
+    return new Direction3(this.y * d.z - this.z * d.y, this.z * d.x - this.x * d.z, this.x * d.y - this.y * d.x);
+  }
+  get length(): f64 { return Math.sqrt(this.dot(this)); }
+  /** The same way, 1 long. */
+  unit(): Direction3 {
+    const l = this.length;
+    if (!(l > 1e-12) || !isFinite(l)) throw new Error("This direction points nowhere.");
+    return new Direction3(this.x / l, this.y / l, this.z / l);
+  }
+  toString(): string { return `(${this.x}, ${this.y}, ${this.z})`; }
+}
+
+/** An affine transform of the plane: where the x axis goes, where the y axis goes, and where the origin goes, `at`. */
+export class Transform2 {
+  private xx: f64;
+  private xy: f64;
+  private yx: f64;
+  private yy: f64;
+  private ax: Length;
+  private axu: u32 = MM;
+  private ay: Length;
+  private ayu: u32 = MM;
+  private end: u32 = 0;
+  constructor(x: Direction2 = new Direction2(1, 0), y: Direction2 = new Direction2(0, 1), at: Point2 = new Point2()) {
+    this.xx = x.x; this.xy = x.y;
+    this.yx = y.x; this.yy = y.y;
+    this.ax = at.x; this.ay = at.y;
+  }
+  get x(): Direction2 { return new Direction2(this.xx, this.xy); }
+  get y(): Direction2 { return new Direction2(this.yx, this.yy); }
+  get at(): Point2 { return new Point2(this.ax, this.ay); }
+
+  /** The one that leaves everything where it is. */
+  static get identity(): Transform2 { return new Transform2(); }
+  static translate(x: Length, y: Length): Transform2 { return new Transform2(new Direction2(1, 0), new Direction2(0, 1), new Point2(x, y)); }
+  /** Counter-clockwise. */
+  static rotate<U>(a: f64<U>): Transform2 {
+    const t = turnOf(a);
+    return new Transform2(t, new Direction2(0 - t.y, t.x));
+  }
+  static scale(x: f64, y: f64): Transform2 { return new Transform2(new Direction2(x, 0), new Direction2(0, y)); }
+  /** x leaning by tan(x) for each unit of y, y by tan(y) for each of x. */
+  static skew<U, V>(x: f64<U>, y: f64<V>): Transform2 {
+    return new Transform2(new Direction2(1, UnitMath.tan(y)), new Direction2(UnitMath.tan(x), 1));
+  }
+  /** Standing at `at`, x along `along`. */
+  static frame(at: Point2, along: Direction2): Transform2 {
+    const x = along.unit();
+    return new Transform2(x, new Direction2(0 - x.y, x.x), at);
+  }
+
+  /** `this * b`: `b` first, then this. */
+  mul(b: Transform2): Transform2 { return new Transform2(this.turn(b.x), this.turn(b.y), this.apply(b.at)); }
+  /** Where a point goes. */
+  apply(p: Point2): Point2 {
+    return new Point2(this.ax + this.xx * p.x + this.yx * p.y, this.ay + this.xy * p.x + this.yy * p.y);
+  }
+  /** Where a direction points then: not moved. */
+  turn(d: Direction2): Direction2 { return new Direction2(this.xx * d.x + this.yx * d.y, this.xy * d.x + this.yy * d.y); }
+  /** How much it scales areas: below 0 where it mirrors, 0 where it flattens. */
+  get det(): f64 { return this.xx * this.yy - this.xy * this.yx; }
+  /** Whether it has an inverse, and is finite. */
+  get valid(): bool {
+    const d = this.det;
+    return isFinite(this.ax as f64) && isFinite(this.ay as f64) && isFinite(d) && Math.abs(d) > 1e-12 * this.x.length * this.y.length;
+  }
+  /** The transform that undoes it. The program stops for one that flattens: see `valid`. */
+  inverse(): Transform2 {
+    if (!this.valid) throw new Error("This transform flattens, so nothing undoes it.");
+    const d = this.det;
+    const out = new Transform2(new Direction2(this.yy / d, -this.xy / d), new Direction2(-this.yx / d, this.xx / d));
+    const back = out.apply(this.at);
+    out.ax = (0 - (back.x as f64)) as Length;
+    out.ay = (0 - (back.y as f64)) as Length;
+    return out;
+  }
+  /** The same about `p` instead of the origin: `p` stays put. */
+  about(p: Point2): Transform2 {
+    const to = Transform2.translate(p.x, p.y);
+    return to.mul(this).mul(to.inverse());
+  }
+  /** Whether it turns and moves only, to within `tol`. */
+  rigid(tol: f64 = 1e-9): bool {
+    return Math.abs(this.x.length - 1) <= tol && Math.abs(this.y.length - 1) <= tol && Math.abs(this.x.dot(this.y)) <= tol && this.det > 0;
+  }
+  /** The same in space, z left as it is. */
+  in3(): Transform3 {
+    return new Transform3(new Direction3(this.xx, this.xy), new Direction3(this.yx, this.yy), new Direction3(0, 0, 1), new Point3(this.ax, this.ay));
+  }
+  toString(): string { return `x ${this.x}, y ${this.y}, at ${this.at}`; }
+}
+
+/** An affine transform of space; with axes 1 long and square to each other, a place to stand. */
+export class Transform3 {
+  private xx: f64;
+  private xy: f64;
+  private xz: f64;
+  private yx: f64;
+  private yy: f64;
+  private yz: f64;
+  private zx: f64;
+  private zy: f64;
+  private zz: f64;
+  private ax: Length;
+  private axu: u32 = MM;
+  private ay: Length;
+  private ayu: u32 = MM;
+  private az: Length;
+  private azu: u32 = MM;
+  private end: u32 = 0;
+  constructor(x: Direction3 = new Direction3(1, 0, 0), y: Direction3 = new Direction3(0, 1, 0), z: Direction3 = new Direction3(0, 0, 1), at: Point3 = new Point3()) {
+    this.xx = x.x; this.xy = x.y; this.xz = x.z;
+    this.yx = y.x; this.yy = y.y; this.yz = y.z;
+    this.zx = z.x; this.zy = z.y; this.zz = z.z;
+    this.ax = at.x; this.ay = at.y; this.az = at.z;
+  }
+  get x(): Direction3 { return new Direction3(this.xx, this.xy, this.xz); }
+  get y(): Direction3 { return new Direction3(this.yx, this.yy, this.yz); }
+  get z(): Direction3 { return new Direction3(this.zx, this.zy, this.zz); }
+  get at(): Point3 { return new Point3(this.ax, this.ay, this.az); }
+
+  /** The one that leaves everything where it is. */
+  static get identity(): Transform3 { return new Transform3(); }
+  static translate(x: Length, y: Length, z: Length): Transform3 {
+    return new Transform3(new Direction3(1, 0, 0), new Direction3(0, 1, 0), new Direction3(0, 0, 1), new Point3(x, y, z));
+  }
+  /** About `axis` through the origin, right-handed. */
+  static rotate<U>(axis: Direction3, a: f64<U>): Transform3 {
+    const u = axis.unit(), t = turnOf(a), c = t.x, s = t.y, k = 1 - c;
+    return new Transform3(
+      new Direction3(c + u.x * u.x * k, u.y * u.x * k + u.z * s, u.z * u.x * k - u.y * s),
+      new Direction3(u.x * u.y * k - u.z * s, c + u.y * u.y * k, u.z * u.y * k + u.x * s),
+      new Direction3(u.x * u.z * k + u.y * s, u.y * u.z * k - u.x * s, c + u.z * u.z * k));
+  }
+  static scale(x: f64, y: f64, z: f64): Transform3 {
+    return new Transform3(new Direction3(x, 0, 0), new Direction3(0, y, 0), new Direction3(0, 0, z));
+  }
+  /** Standing at `at` with z along `up` and x along `along`, made square to it. */
+  static frame(at: Point3, along: Direction3, up: Direction3): Transform3 {
+    const z = up.unit(), y = z.cross(along.unit()).unit();
+    return new Transform3(y.cross(z), y, z, at);
+  }
+
+  /** `this * b`: `b` first, then this. */
+  mul(b: Transform3): Transform3 { return new Transform3(this.turn(b.x), this.turn(b.y), this.turn(b.z), this.apply(b.at)); }
+  /** Where a point goes. */
+  apply(p: Point3): Point3 {
+    return new Point3(
+      this.ax + this.xx * p.x + this.yx * p.y + this.zx * p.z,
+      this.ay + this.xy * p.x + this.yy * p.y + this.zy * p.z,
+      this.az + this.xz * p.x + this.yz * p.y + this.zz * p.z);
+  }
+  /** Where a direction points then: not moved. */
+  turn(d: Direction3): Direction3 {
+    return new Direction3(
+      this.xx * d.x + this.yx * d.y + this.zx * d.z,
+      this.xy * d.x + this.yy * d.y + this.zy * d.z,
+      this.xz * d.x + this.yz * d.y + this.zz * d.z);
+  }
+  /** How much it scales volumes: below 0 where it mirrors, 0 where it flattens. */
+  get det(): f64 { return this.x.cross(this.y).dot(this.z); }
+  /** Whether it has an inverse, and is finite. */
+  get valid(): bool {
+    const d = this.det;
+    return isFinite(this.ax as f64) && isFinite(this.ay as f64) && isFinite(this.az as f64) && isFinite(d)
+      && Math.abs(d) > 1e-12 * this.x.length * this.y.length * this.z.length;
+  }
+  /** The transform that undoes it. The program stops for one that flattens: see `valid`. */
+  inverse(): Transform3 {
+    if (!this.valid) throw new Error("This transform flattens, so nothing undoes it.");
+    // Its rows are the cross products of the columns.
+    const d = this.det, p = this.y.cross(this.z), q = this.z.cross(this.x), r = this.x.cross(this.y);
+    const out = new Transform3(new Direction3(p.x / d, q.x / d, r.x / d), new Direction3(p.y / d, q.y / d, r.y / d), new Direction3(p.z / d, q.z / d, r.z / d));
+    const back = out.apply(this.at);
+    out.ax = (0 - (back.x as f64)) as Length;
+    out.ay = (0 - (back.y as f64)) as Length;
+    out.az = (0 - (back.z as f64)) as Length;
+    return out;
+  }
+  /** The same about `p` instead of the origin: `p` stays put. */
+  about(p: Point3): Transform3 {
+    const to = Transform3.translate(p.x, p.y, p.z);
+    return to.mul(this).mul(to.inverse());
+  }
+  /** Whether it turns and moves only, to within `tol`. */
+  rigid(tol: f64 = 1e-9): bool {
+    const x = this.x, y = this.y, z = this.z;
+    return Math.abs(x.length - 1) <= tol && Math.abs(y.length - 1) <= tol && Math.abs(z.length - 1) <= tol
+      && Math.abs(x.dot(y)) <= tol && Math.abs(y.dot(z)) <= tol && Math.abs(z.dot(x)) <= tol && this.det > 0;
+  }
+  toString(): string { return `x ${this.x}, y ${this.y}, z ${this.z}, at ${this.at}`; }
+}
+
+@multi @operator("*") function times(a: Transform2, b: Transform2): Transform2 { return a.mul(b); }
+@multi @operator("*") function times(a: Transform2, p: Point2): Point2 { return a.apply(p); }
+@multi @operator("*") function times(a: Transform2, d: Direction2): Direction2 { return a.turn(d); }
+@multi @operator("*") function times(a: Transform3, b: Transform3): Transform3 { return a.mul(b); }
+@multi @operator("*") function times(a: Transform3, p: Point3): Point3 { return a.apply(p); }
+@multi @operator("*") function times(a: Transform3, d: Direction3): Direction3 { return a.turn(d); }

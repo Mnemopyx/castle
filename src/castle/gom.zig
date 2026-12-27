@@ -13,7 +13,9 @@
 //!
 //! A field with a unit (`f64<mm>`) is a quantity there, a number and the unit
 //! it was given in; the program reads and writes the number in the unit it
-//! is declared with.
+//! is declared with. One of a point, a direction or a transform is that
+//! value itself, laid out there as here (`gom4z.ts`): the program is given a
+//! copy.
 
 const std = @import("std");
 const as = @import("assemblyscript");
@@ -70,7 +72,11 @@ pub const Description = struct {
         /// Any other object of the program's, by its address, or null; its
         /// class, with its file ("": of none).
         object: []const u8,
+        /// A point, a direction or a transform.
+        value: struct { of: Value, class: u32 },
     };
+    /// gom4z's, by the names both have.
+    pub const Value = enum { Point2, Point3, Direction2, Direction3, Transform2, Transform3 };
 };
 
 /// What was made so far of a program.
@@ -159,7 +165,8 @@ pub fn initialize(c: *Converter, k: *const Class, x: *Property, this: u32, out: 
     if (!isGom(k)) return false;
     const m = c.m;
     const rune = runeOf(c.p, x.element) orelse return false;
-    const most: usize = if (rune.role == .prop) 3 else 1;
+    // No point or transform is the least or the most.
+    const most: usize = if (rune.role == .prop and valueOf(c, x.type) == null) 3 else 1;
     if (rune.args.len == 0 or rune.args.len > most) {
         c.report(if (most > 1) .expected_at_least_arguments_but_got else .expected_arguments_but_got, rune.node.range, &.{ "1", try c.count(rune.args.len) });
         return true;
@@ -316,9 +323,18 @@ pub fn describe(c: *Converter) Error!Description {
     return .{ .classes = out };
 }
 
+/// Which of gom4z's values a type is, if any. One that may be null is an
+/// object like any other.
+fn valueOf(c: *const Converter, t: Type) ?Description.Value {
+    const k = t.class() orelse return null;
+    if (t.isNullable() or k.prototype.file != c.p.gom) return null;
+    return std.meta.stringToEnum(Description.Value, k.prototype.name);
+}
+
 fn holds(c: *Converter, t: Type) Error!Description.Holds {
     if (t.unit()) |u| if (t.plain() == .f64) return .{ .quantity = u.asUnit().? };
     if (t.class()) |k| if (isGom(k)) return .{ .ref = try classIndex(c, k) };
+    if (valueOf(c, t)) |v| return .{ .value = .{ .of = v, .class = t.class().?.id } };
     if (t.isReference()) return .{ .object = if (t.class()) |k| try k.self.internalName(c.a) else "" };
     return .{ .number = switch (t.plain()) {
         .isize => .i32,

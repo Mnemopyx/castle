@@ -83,6 +83,8 @@ pub const Gom = struct {
         ref: u32,
         /// Its class, with its file.
         object: []const u8,
+        /// A point, a direction or a transform, and the program's class.
+        value: @FieldType(Description.Holds, "value"),
     };
     pub const Field = struct {
         name: []const u8,
@@ -118,10 +120,13 @@ pub const Gom = struct {
                 },
                 .ref => |k| try w.print("({s})", .{f.gom.classes[k].name}),
                 .object => try w.writeAll("(object)"),
+                .value => |v| switch (v.of) {
+                    inline else => |k| try shape(w, std.mem.bytesToValue(Shape(k), bytes)),
+                },
             }
         }
         pub fn shown(f: *const Field) bool {
-            return f.holds == .quantity or f.holds == .number;
+            return f.holds == .quantity or f.holds == .number or f.holds == .value;
         }
     };
     const Deriving = struct { obj: Obj, field: u32, out: []u8, done: bool = false, ctx: *react.Ctx, outer: ?*const Deriving };
@@ -161,6 +166,9 @@ pub const Gom = struct {
                         inline else => |u| try r.valueType(al, Zig(u)),
                     },
                     .quantity => try r.valueType(al, Quantity),
+                    .value => |v| switch (v.of) {
+                        inline else => |which| try r.valueType(al, Shape(which)),
+                    },
                 } };
                 if (f.role == .derived) {
                     try derived.append(a, .{ .name = x.name, .type = x.type, .call = .{ .ctx = x, .run = derive } });
@@ -360,6 +368,19 @@ pub const Gom = struct {
         return .{ f, v.bytes };
     }
 
+    /// A new object of the program's that is this value; null: the program
+    /// was stopped.
+    fn copy(g: *Gom, k: @FieldType(Holds, "value"), bytes: []const u8) ?u32 {
+        var room: [most_bytes]u8 = undefined;
+        // First: making the object may move what is read here.
+        const v = inMm(k.of, bytes, &room);
+        var slots = [_]u32{ @intCast(v.len), k.class };
+        g.call("__new", &slots) catch return null;
+        const to = c.wasm_runtime_addr_app_to_native(c.wasm_runtime_get_module_inst(g.env), slots[0]) orelse return null;
+        @memcpy(@as([*]u8, @ptrCast(to)), v);
+        return slots[0];
+    }
+
     fn put(g: *Gom, slots: [*]u64, v: []const u8) void {
         const obj = g.objectAt(slots[0]) orelse return;
         const f = &g.fields[@as(u32, @truncate(slots[1]))];
@@ -462,6 +483,61 @@ fn Zig(comptime n: Description.Number) type {
     };
 }
 
+fn Shape(comptime k: Description.Value) type {
+    return @field(gom4z, @tagName(k));
+}
+const most_bytes = @sizeOf(gom4z.Transform3);
+fn sizeOf(k: Description.Value) usize {
+    return switch (k) {
+        inline else => |x| @sizeOf(Shape(x)),
+    };
+}
+
+/// A value as a program has it: its lengths in millimetres, and 0 where its
+/// fields leave room, since values are compared by their bytes.
+fn inMm(k: Description.Value, bytes: []const u8, room: *[most_bytes]u8) []const u8 {
+    room.* = @splat(0);
+    switch (k) {
+        inline else => |x| {
+            const T = Shape(x);
+            const v = std.mem.bytesToValue(T, bytes);
+            const p = switch (x) {
+                .Transform2, .Transform3 => v.at,
+                .Point2, .Point3 => v,
+                else => {
+                    @memcpy(room[0..@sizeOf(T)], bytes);
+                    return room[0..@sizeOf(T)];
+                },
+            };
+            const first = @sizeOf(T) - @sizeOf(@TypeOf(p));
+            @memcpy(room[0..first], bytes[0..first]);
+            for (p.in(units.mm), 0..) |n, i| room[first + 16 * i ..][0..16].* = raw(.{ .v = n, .unit = units.mm });
+            return room[0..@sizeOf(T)];
+        },
+    }
+}
+
+/// "(10 mm, 0 mm)"; a transform by where its axes and its origin go.
+fn shape(w: *std.Io.Writer, v: anytype) std.Io.Writer.Error!void {
+    const fields = @typeInfo(@TypeOf(v)).@"struct".field_names;
+    const whole = @hasField(@TypeOf(v), "at");
+    if (!whole) try w.writeByte('(');
+    inline for (fields, 0..) |name, i| {
+        if (i > 0) try w.writeAll(", ");
+        const x = @field(v, name);
+        if (whole) {
+            try w.print("{s} ", .{name});
+            try shape(w, x);
+        } else if (@TypeOf(x) == f64) {
+            try w.print("{d}", .{x});
+        } else {
+            var buf: [96]u8 = undefined;
+            try w.writeAll((Quantity{ .v = x.v, .unit = x.unit }).format(&buf));
+        }
+    }
+    if (!whole) try w.writeByte(')');
+}
+
 /// gom4z's for a unit of the program's, whose own it may not know yet.
 fn unitOf(a: Allocator, u: *const castle.Unit) Error!units.Unit {
     for (u.factors) |f| if (f.of.symbol == null) {
@@ -527,6 +603,7 @@ fn getter(comptime v: Val) fn (*Gom, [*]u64) void {
                 .quantity => |own| @bitCast(std.mem.bytesToValue(Quantity, bytes).in(own) catch |e| return g.stop("{s}: {t}", .{ x.name, e })),
                 .ref => if (std.mem.bytesToValue(gom4z.RefSlot, bytes).get()) |o| g.addressOf(o).? else 0,
                 .object => std.mem.bytesToValue(u32, bytes),
+                .value => |k| g.copy(k, bytes) orelse return,
                 .number => |n| switch (n) {
                     .bool => bytes[0],
                     inline else => |t| blk: {
@@ -557,6 +634,11 @@ fn setter(comptime v: Val) fn (*Gom, [*]u64) void {
                     g.put(slots, std.mem.asBytes(&slot));
                 },
                 .object => g.put(slots, std.mem.asBytes(&slots[2])[0..4]),
+                .value => |k| {
+                    var room: [most_bytes]u8 = undefined;
+                    const at = c.wasm_runtime_addr_app_to_native(c.wasm_runtime_get_module_inst(g.env), slots[2] & 0xffff_ffff) orelse return g.stop("no memory", .{});
+                    g.put(slots, inMm(k.of, @as([*]const u8, @ptrCast(at))[0..sizeOf(k.of)], &room));
+                },
                 // Little-endian, as Wasm is.
                 .number => |n| switch (n) {
                     .bool => g.put(slots, &.{@intFromBool(@as(u32, @truncate(slots[2])) != 0)}),

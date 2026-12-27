@@ -190,6 +190,22 @@ const x = try known.call(.{ Mm.of(60), Mm.of(40) });
 
 `Running.startWith` takes what the host's own functions give, and does not run a program that takes them to be in another unit.
 
+### Points, directions and transforms
+
+```ts
+import { mm, deg, Point2, Direction2, Transform2 } from "gom4z";
+
+const place = Transform2.translate(60 * mm, 0) * Transform2.rotate(30 * deg);  // turned first, then moved
+const corner = place * new Point2(10 * mm, 0);        // where a point goes
+const edge = place * new Direction2(1, 0);            // where a direction points then: turned, not moved
+const back = place.inverse() * corner;                // (10, 0) mm
+```
+
+- **`Point2`, `Point3`, `Direction2`, `Direction3`, `Transform2`, `Transform3`** are gom4z's, by its names and rules (`transform.zig` there): `translate`, `rotate`, `scale`, `skew` (in the plane), `frame`, `inverse`, `about(point)`, `det`, `rigid`, `in3`. In space `rotate` takes an axis: `Transform3.rotate(new Direction3(0, 0, 1), 30 * deg)`. Quarter turns are exact. None of them changes once made.
+- **A point's lengths are millimetres**: another unit is converted where the point is made, `convert<mm>(2 * inch)`. An angle may be in any unit of angle. A direction's numbers have no unit.
+- **What cannot be done stops the program**, with a message: undoing a transform that flattens (`valid` tells), turning about a direction 0 long.
+- **They lie in memory as gom4z's do**, unit and all, so a host reads one in place. A field of a `@gom` class that is one is gom4z's own value, in its type table; the program is given a copy, in millimetres.
+
 ### `@gom` classes
 
 ```ts
