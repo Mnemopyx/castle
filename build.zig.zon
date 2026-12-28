@@ -9,8 +9,8 @@
         // on both pins the same one. To change both at once:
         // zig build --fork=../gom4z.
         .gom4z = .{
-            .url = "git+https://github.com/Mnemopyx/gom4z#b42c6e6ec2cec374e24a1cd4dc6184be962c2503",
-            .hash = "gom4z-0.1.0-EMBLUZvCDAByJeoFtubLQuV0SgM4A-q4fui4zzxZCfc7",
+            .url = "git+https://github.com/Mnemopyx/gom4z#68fa328a791a35d7ce8bd0458d6f00d41402c3bd",
+            .hash = "gom4z-0.1.0-EMBLUcMZDgAiG-5eYV5wGp5JOW8ewT2bolx-8_-vBi2_",
         },
         // WAMR 2.4.6 (WebAssembly Micro Runtime, Bytecode Alliance; tag
         // WAMR-2.4.6, Apache-2.0 WITH LLVM-exception): runs the Wasm. Built

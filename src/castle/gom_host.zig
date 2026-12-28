@@ -145,13 +145,12 @@ pub const Gom = struct {
         g.fields = try a.alloc(Field, n);
         // To any object: classes name each other, and the compiler has
         // checked which is which.
-        const reference = try r.add(al, .{ .name = "", .size = @sizeOf(gom4z.RefSlot), .alignment = .of(gom4z.RefSlot), .type = .{ .ref = .none } });
+        const reference = try r.define(al, &.{ .kind = .{ .ref = .none } });
         for (of.classes, g.classes) |k, *to| {
-            var fields: std.ArrayList(gom4z.Field) = .empty;
+            var fields: std.ArrayList(gom4z.TypeDef.Field) = .empty;
             var state: std.ArrayList(gom4z.React.StateDef) = .empty;
             var derived: std.ArrayList(gom4z.React.DerivedDef) = .empty;
             const numbers = try a.alloc(u32, k.fields.len);
-            var size: usize = 0;
             for (k.fields, numbers) |f, *number| {
                 number.* = f.number;
                 const x = &g.fields[f.number];
@@ -174,10 +173,7 @@ pub const Gom = struct {
                     try derived.append(a, .{ .name = x.name, .type = x.type, .call = .{ .ctx = x, .run = derive } });
                     continue;
                 }
-                const info = r.get(x.type).?;
-                size = info.alignment.forward(size);
-                try fields.append(a, .{ .name = x.name, .type = x.type, .offset = @intCast(size) });
-                size += info.size;
+                try fields.append(a, .{ .name = x.name, .type = .{ .id = x.type } });
                 if (f.role != .plain) try state.append(a, .{ .name = x.name, .param = if (f.role == .prop) .{ .at_most = switch (f.type) {
                     .quantity => react.atMost(Quantity),
                     .number => |t| switch (t) {
@@ -188,7 +184,12 @@ pub const Gom = struct {
                 } } else null });
             }
             const name = try a.dupe(u8, k.name);
-            to.* = .{ .name = name, .parent = k.parent, .made = k.made, .fields = numbers, .type = try r.defineClass(al, name, try r.namespace(al, .none, try a.dupe(u8, k.full_name)), if (k.parent) |p| g.classes[p].type else .none, fields.items, std.mem.alignForward(usize, size, 16), .@"16") };
+            const scope: gom4z.TypeDef = .{ .name = k.full_name, .kind = .namespace };
+            const type_ = try r.define(al, &.{ .name = name, .scope = .{ .def = &scope }, .kind = .{ .class = .{
+                .parent = if (k.parent) |p| .{ .id = g.classes[p].type } else .none,
+                .fields = fields.items,
+            } } });
+            to.* = .{ .name = name, .parent = k.parent, .made = k.made, .fields = numbers, .type = type_ };
             try rt.registerClass(to.type, state.items, derived.items);
         }
     }
