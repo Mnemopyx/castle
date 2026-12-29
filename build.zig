@@ -136,6 +136,7 @@ fn wamrModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         "core/iwasm/interpreter",       "core/iwasm/include",  "core/iwasm/common",
         "core/shared/mem-alloc",        "core/shared/utils",   "core/shared/utils/uncommon",
         "core/shared/platform/include", "core/iwasm/fast-jit",
+        "core/iwasm/libraries/thread-mgr",
     };
     for (incs) |i| m.addIncludePath(wamr_dep.path(i));
     m.addIncludePath(wamr_dep.path(b.fmt("core/shared/platform/{s}", .{plat})));
@@ -155,6 +156,8 @@ fn wamrModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .{ "WASM_ENABLE_MINI_LOADER", "0" },     .{ "WASM_ENABLE_SHRUNK_MEMORY", "1" },
         .{ "WASM_ENABLE_LOAD_CUSTOM_SECTION", "1" },
         .{ "WASM_GLOBAL_HEAP_SIZE", "0" },
+        // Loops look at whether they are to stop (`wamr.stop`), in both modes.
+        .{ "WASM_ENABLE_THREAD_MGR", "1" },
     };
     for (defs) |d| m.addCMacro(d[0], d[1]);
     // Unasked, WAMR takes 64-bit atomics from zig cc to be lacking, and
@@ -200,7 +203,7 @@ fn wamrModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         "core/iwasm/common/wasm_memory.c",              "core/iwasm/common/wasm_native.c",
         "core/iwasm/common/wasm_runtime_common.c",      "core/iwasm/common/wasm_shared_memory.c",
         "core/iwasm/interpreter/wasm_interp_classic.c", "core/iwasm/interpreter/wasm_loader.c",
-        "core/iwasm/interpreter/wasm_runtime.c",
+        "core/iwasm/interpreter/wasm_runtime.c",        "core/iwasm/libraries/thread-mgr/thread_manager.c",
     } });
     if (windows) {
         m.addCSourceFiles(.{ .root = w, .flags = cflags, .files = &.{

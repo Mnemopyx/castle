@@ -74,6 +74,13 @@ pub fn enter() bool {
     return true;
 }
 
+/// Ends what `inst` is running, from any thread: at its next turn of a loop
+/// or call the call into it fails. `inst` is not to be freed meanwhile. One
+/// not running yet fails as it is called, until its exception is cleared.
+pub fn stop(inst: c.wasm_module_inst_t) void {
+    c.wasm_runtime_terminate(inst);
+}
+
 fn leave(_: *anyopaque) callconv(.c) void {
     c.wasm_runtime_destroy_thread_env();
 }

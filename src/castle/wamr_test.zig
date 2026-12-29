@@ -168,3 +168,39 @@ test "memory is freed, but not what is still held" {
     try expect("function deep(s: string, n: i32): i32 { return n ? deep(s, n - 1) + 1 : s.length; } export function f(n: i32): i32 { return deep(`${n}`, n); }", &.{100}, 103);
     try expect("function deep(s: string, n: i32): i32 { return n ? deep(s, n - 1) + 1 : s.length; } export function f(n: i32): i32 { return deep(`${n}`, n); }", &.{100000}, null);
 }
+
+test "stop: a loop without end is ended from another thread, and the module runs again" {
+    const gpa = std.testing.allocator;
+    var made = try castle.compile(gpa, "export function f(x: i32): i32 { while (x != 0) x = x | 1; return 7; }", .{});
+    defer made.deinit();
+    try std.testing.expect(wamr.start());
+    defer c.wasm_runtime_destroy();
+    for ([_]c.RunningMode{ wamr.mode(), c.Mode_Interp }) |mode| {
+        // WAMR writes in them.
+        const bytes = try gpa.dupe(u8, made.wasm orelse return error.Refused);
+        defer gpa.free(bytes);
+        var why: [160]u8 = undefined;
+        const module = c.wasm_runtime_load(bytes.ptr, @intCast(bytes.len), &why, why.len) orelse return error.NotLoaded;
+        defer c.wasm_runtime_unload(module);
+        const inst = c.wasm_runtime_instantiate(module, 64 * 1024, 0, &why, why.len) orelse return error.NotStarted;
+        defer c.wasm_runtime_deinstantiate(inst);
+        try std.testing.expect(c.wasm_runtime_set_running_mode(inst, mode));
+        const env = c.wasm_runtime_create_exec_env(inst, 64 * 1024) orelse return error.NotStarted;
+        defer c.wasm_runtime_destroy_exec_env(env);
+        const f = c.wasm_runtime_lookup_function(inst, "f") orelse return error.NotExported;
+        const other = try std.Thread.spawn(.{}, struct {
+            fn later(i: c.wasm_module_inst_t) void {
+                std.testing.io.sleep(.fromMilliseconds(30), .awake) catch {};
+                wamr.stop(i);
+            }
+        }.later, .{inst});
+        var cells = [_]u32{1};
+        const ended = c.wasm_runtime_call_wasm(env, f, 1, &cells);
+        other.join();
+        try std.testing.expect(!ended);
+        c.wasm_runtime_clear_exception(inst);
+        cells = .{0};
+        try std.testing.expect(c.wasm_runtime_call_wasm(env, f, 1, &cells));
+        try std.testing.expectEqual(7, cells[0]);
+    }
+}

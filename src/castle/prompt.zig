@@ -132,6 +132,8 @@ pub const Prompt = struct {
         const fine = c.wasm_runtime_call_wasm(p.env, f, 0, null);
         if (call.failed) return error.WriteFailed;
         if (!fine) {
+            // Else the next statement, on the same environment, would stop too.
+            defer c.wasm_runtime_clear_exception(l.inst);
             try p.session.stopped();
             if (!call.aborted) {
                 const said = c.wasm_runtime_get_exception(l.inst);
