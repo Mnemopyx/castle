@@ -45,7 +45,7 @@ pub const Compiled = struct {
     /// What names stand for and what types expressions have, by node of
     /// the trees: those the compiler reached.
     notes: convert.Notes,
-    /// Its classes marked `@gom`: what runs the module must know them.
+    /// Its classes marked `@reflect`: what runs the module must know them.
     gom: gom.Description,
     arena: std.heap.ArenaAllocator,
 

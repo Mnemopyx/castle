@@ -1,4 +1,4 @@
-//! Classes marked `@gom` (Mnemopyx, 2026-12-22 and 2026-12-25; design:
+//! Classes marked `@reflect` (Mnemopyx, 2026-12-22 and 2026-12-25; design:
 //! https://claude.ai/artifact/SB74SXMKEJoh5jbqkF9w6R): their fields are the
 //! host's, in gom4z's memory, and what `$prop`, `$state` and `$derived`
 //! declare is followed by its reactive layer. None of it is AssemblyScript
@@ -39,7 +39,7 @@ const Error = std.mem.Allocator.Error;
 
 pub const path = "~lib/gom4z";
 
-/// What the host must know of a program's `@gom` classes.
+/// What the host must know of a program's `@reflect` classes.
 pub const Description = struct {
     /// One a class extends is before it.
     classes: []const Described = &.{},

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Castle's own: what `import … from "gom4z"` gives. The runes of classes
-// marked `@gom`, and units of numbers. A unit is on a number's type only,
+// marked `@reflect`, and units of numbers. A unit is on a number's type only,
 // `f64<mm>`: what runs has the number and no more, and nothing converts it
 // unless told to. What a unit is worth comes from gom4z's own table.
 

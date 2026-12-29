@@ -309,7 +309,7 @@ pub const ClassPrototype = struct {
     instances: std.StringArrayHashMapUnmanaged(*Class) = .empty,
     /// Operators marked `@multi`.
     versions: std.ArrayList(OperatorOf) = .empty,
-    /// Marked `@gom` (`gom.zig`).
+    /// Marked `@reflect` (`gom.zig`).
     gom: bool = false,
     /// It says nothing of what it extends.
     extends_object: bool = false,
@@ -881,7 +881,7 @@ pub const Program = struct {
         // To asc a decorator like any other it does not know.
         if (p.gom != null and !p.file.library) for (d.decorators) |x| {
             const name = x.data.decorator.name;
-            if (name.data == .identifier and std.mem.eql(u8, name.data.identifier.text, "gom")) c.gom = true;
+            if (name.data == .identifier and std.mem.eql(u8, name.data.identifier.text, "reflect")) c.gom = true;
         };
         if (d.implements) |all| if (all.len > 0) {
             if (e.decorators.contains(.unmanaged)) {

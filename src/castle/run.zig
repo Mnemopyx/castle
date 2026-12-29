@@ -17,7 +17,7 @@ pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
 const stack = 4 * 1024 * 1024;
 
 /// A program that has run its statements, and whose functions and classes
-/// marked `@gom` are there to be used until it is ended. Beside asc's `env`
+/// marked `@reflect` are there to be used until it is ended. Beside asc's `env`
 /// (`env.zig`) and "gom" (`gom_host.zig`) it has the functions that the
 /// caller has registered with WAMR (`start` first).
 pub const Running = struct {

@@ -11,7 +11,7 @@ pub const run = @import("run.zig").run;
 pub const Running = @import("run.zig").Running;
 /// Calls into a program, with units.
 pub const calls = @import("calls.zig");
-/// The host's half of classes marked `@gom`.
+/// The host's half of classes marked `@reflect`.
 pub const gom = @import("gom_host.zig");
 
 /// Set before the first formula is compiled: WAMR's interpreter, where it

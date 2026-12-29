@@ -1,4 +1,4 @@
-//! Classes marked `@gom`, run: `gom.zig` and `gom_host.zig`.
+//! Classes marked `@reflect`, run: `gom.zig` and `gom_host.zig`.
 
 const std = @import("std");
 const castle = @import("castle");
@@ -119,7 +119,7 @@ test "gom: derived values follow state, and are worked out only then" {
     try says(
         \\let runs = 0;
         \\function counted(x: i32): i32 { runs++; return x; }
-        \\@gom class A {
+        \\@reflect class A {
         \\  n: i32 = $state(2);
         \\  other: i32 = $state(1);
         \\  small: u8 = $state(250);
@@ -150,11 +150,11 @@ test "gom: derived values follow state, and are worked out only then" {
 
 test "gom: objects in objects, classes above, text the collector leaves alone" {
     try says(
-        \\@gom class Point { x: f64 = $state(1); constructor(x: f64) { this.x = x; } name: string = $state("p"); }
-        \\@gom class Line { a: Point = $state(new Point(1)); b: Point | null = $state(null);
+        \\@reflect class Point { x: f64 = $state(1); constructor(x: f64) { this.x = x; } name: string = $state("p"); }
+        \\@reflect class Line { a: Point = $state(new Point(1)); b: Point | null = $state(null);
         \\  span: f64 = $derived(this.b ? this.b!.x - this.a.x : -1);
         \\  far: Point = $derived(this.b && this.b!.x > this.a.x ? this.b! : this.a); }
-        \\@gom class Named extends Line { label: string = $state("one"); note: string | null = null;
+        \\@reflect class Named extends Line { label: string = $state("one"); note: string | null = null;
         \\  all: string = $derived(this.label + " " + this.span.toString()); }
         \\const l = new Named();
         \\console.log(l.all);
@@ -179,26 +179,26 @@ test "gom: objects in objects, classes above, text the collector leaves alone" {
 }
 
 test "gom: what stops a program" {
-    const A = "@gom class A { w: Length = $prop(mm(5), mm(1), mm(9)); n: i32 = $state(0); bad: i32 = $derived(broken(this)); loop: i32 = $derived(this.loop2); loop2: i32 = $derived(this.loop); zero: i32 = $derived(1 / this.n); }\nfunction broken(a: A): i32 { a.n = 5; return 1; }\nconst a = new A();";
+    const A = "@reflect class A { w: Length = $prop(mm(5), mm(1), mm(9)); n: i32 = $state(0); bad: i32 = $derived(broken(this)); loop: i32 = $derived(this.loop2); loop2: i32 = $derived(this.loop); zero: i32 = $derived(1 / this.n); }\nfunction broken(a: A): i32 { a.n = 5; return 1; }\nconst a = new A();";
     try says(A ++ "a.w = 10 * mm;", "Stopped: w: 10 mm is not in 1 mm to 9 mm\n");
     try says(A ++ "a.bad;", "Stopped: a $derived (bad) cannot write state: n\n");
     try says(A ++ "a.loop;", "Stopped: loop depends on itself\n");
     try says(A ++ "a.zero;", "Stopped: integer divide by zero\n");
-    try says("@gom class A { w: i32 = $prop(5, 6); }\nnew A();", "Stopped: w: 5 is not in 6 or more\n");
+    try says("@reflect class A { w: i32 = $prop(5, 6); }\nnew A();", "Stopped: w: 5 is not in 6 or more\n");
 }
 
 test "gom: what is not compiled" {
-    try wrong("class A { n: i32 = $state(1); }\nnew A();", "'$state' gives a field of a class marked '@gom' its value; it means nothing elsewhere.\n");
-    try wrong("let n = $derived(1);", "'$derived' gives a field of a class marked '@gom' its value; it means nothing elsewhere.\n");
-    try wrong("class A {}\n@gom class B extends A {}\nnew B();", "'B' is marked '@gom' and 'A' is not: one can only extend the other if both are.\n");
-    try wrong("@gom class A { n: i32 = $state(1); m: i32 = $derived(this.n = 2); }\nnew A();", "What a '$derived' is worked out by cannot write state: 'n'.\n");
-    try wrong("@gom class A { n: i32 = $derived(1); }\nnew A().n = 2;", "Cannot assign to 'main/A#n' because it is a constant or a read-only property.\n");
-    try wrong("@gom class A { w: Length = $prop(5); }\nnew A();", "Conversion from type 'f64' to 'f64<mm>' requires an explicit cast.\n");
-    try wrong("@gom class A { w: Length = $prop(5 * mm); a: Area = $derived(this.w); }\nnew A();", "Type 'f64<mm>' is not assignable to type 'f64<Mul<mm, mm>>'.\n");
+    try wrong("class A { n: i32 = $state(1); }\nnew A();", "'$state' gives a field of a class marked '@reflect' its value; it means nothing elsewhere.\n");
+    try wrong("let n = $derived(1);", "'$derived' gives a field of a class marked '@reflect' its value; it means nothing elsewhere.\n");
+    try wrong("class A {}\n@reflect class B extends A {}\nnew B();", "'B' is marked '@reflect' and 'A' is not: one can only extend the other if both are.\n");
+    try wrong("@reflect class A { n: i32 = $state(1); m: i32 = $derived(this.n = 2); }\nnew A();", "What a '$derived' is worked out by cannot write state: 'n'.\n");
+    try wrong("@reflect class A { n: i32 = $derived(1); }\nnew A().n = 2;", "Cannot assign to 'main/A#n' because it is a constant or a read-only property.\n");
+    try wrong("@reflect class A { w: Length = $prop(5); }\nnew A();", "Conversion from type 'f64' to 'f64<mm>' requires an explicit cast.\n");
+    try wrong("@reflect class A { w: Length = $prop(5 * mm); a: Area = $derived(this.w); }\nnew A();", "Type 'f64<mm>' is not assignable to type 'f64<Mul<mm, mm>>'.\n");
 }
 
 test "gom: none of it in a program that does not import it" {
-    var made = try castle.compile(testing.allocator, "function $state(x: i32): i32 { return x * 2; }\n@gom class K { a: i32 = $state(4); }\nexport function go(): i32 { return new K().a; }", .{});
+    var made = try castle.compile(testing.allocator, "function $state(x: i32): i32 { return x * 2; }\n@reflect class K { a: i32 = $state(4); }\nexport function go(): i32 { return new K().a; }", .{});
     defer made.deinit();
     try testing.expect(std.mem.indexOf(u8, made.wasm.?, "gom") == null);
     try testing.expectEqual(@as(usize, 0), made.gom.classes.len);
@@ -210,7 +210,7 @@ test "gom: set and read from outside" {
     defer out.deinit();
     var made = try castle.compile(gpa, start ++
         \\@unit const hand = 4 * inch;
-        \\@gom export class Plate {
+        \\@reflect export class Plate {
         \\  width: Length = $prop(mm(60), mm(10), mm(200)); holes: i32 = $prop(4, 1);
         \\  pitch: Length = $derived(this.width / this.holes); area: Area = $derived(this.width * this.width);
         \\  tall: f64<hand> = $prop(3 * hand); speed: f64<Div<mm, s>> = $derived(this.width / (2 * s));
@@ -251,7 +251,7 @@ test "gom: goes on after a value that could not be worked out" {
     var made = try castle.compile(gpa, start ++
         \\class Box { constructor(public side: i32) {} }
         \\function cut(n: i32): Box { const b = new Box(n); if (n > 5) throw new Error("too big: " + n.toString()); return b; }
-        \\@gom export class Part { n: i32 = $prop(4); times: i32 = $prop(2); box: Box = $derived(cut(this.n)); twice: i32 = $derived(this.times * this.box.side); }
+        \\@reflect export class Part { n: i32 = $prop(4); times: i32 = $prop(2); box: Box = $derived(cut(this.n)); twice: i32 = $derived(this.times * this.box.side); }
     , .{});
     defer made.deinit();
     try made.tell(&out.writer);
@@ -312,7 +312,7 @@ test "transforms: what is wrong" {
         \\Transform2.translate(2 * inch, 0);
         \\Transform2.rotate(30 * mm);
         \\t.at.x = 5 * mm;
-        \\@gom export class Tile { at: Point2 = $prop(new Point2(), new Point2()); }
+        \\@reflect export class Tile { at: Point2 = $prop(new Point2(), new Point2()); }
     ,
         \\Operator '*' cannot be applied to types '~lib/gom4z/Transform2' and '~lib/gom4z/Point3'.
         \\Operator '*' cannot be applied to types '~lib/gom4z/Point2' and '~lib/gom4z/Transform2'.
@@ -329,7 +329,7 @@ test "transforms: as fields, gom4z's own values" {
     const units = gom4z.units;
     const gpa = testing.allocator;
     var made = try castle.compile(gpa, shapes ++
-        \\@gom export class Tile {
+        \\@reflect export class Tile {
         \\  place: Transform2 = $prop(Transform2.translate(60 * mm, 5 * mm) * Transform2.rotate(90 * deg));
         \\  stand: Transform3 = $prop(new Transform3());
         \\  corner: Point2 = $derived(this.place * new Point2(10 * mm, 0));

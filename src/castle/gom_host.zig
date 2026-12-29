@@ -1,4 +1,4 @@
-//! The host's half of classes marked `@gom` (`gom.zig`): their objects in
+//! The host's half of classes marked `@reflect` (`gom.zig`): their objects in
 //! gom4z's memory, their classes in its type table, their `$state`, `$prop`
 //! and `$derived` in its reactive layer. A program's imports from "gom" are
 //! answered here, for whatever runs its module.
@@ -338,13 +338,13 @@ pub const Gom = struct {
 
     fn objectAt(g: *Gom, slot: u64) ?Obj {
         return g.objects.get(@truncate(slot)) orelse {
-            g.stop("no object of a class marked @gom", .{});
+            g.stop("no object of a class marked @reflect", .{});
             return null;
         };
     }
 
     fn made(g: *Gom, slots: [*]u64) !void {
-        if (g.deriving) |d| return g.stop("a $derived ({s}) makes no object of a class marked @gom", .{g.fields[d.field].name});
+        if (g.deriving) |d| return g.stop("a $derived ({s}) makes no object of a class marked @reflect", .{g.fields[d.field].name});
         const address: u32 = @truncate(slots[0]);
         var pin = [_]u32{address};
         try g.call("__pin", &pin);

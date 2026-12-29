@@ -38,7 +38,7 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `dispatch.zig` | several versions of a function or an operator, and which one a call means: [below](#versions-of-a-function) |
 | `units.zig` | units of numbers, `f64<mm>`: [below](#units) |
 | `crossing.zig`, `calls.zig` | the units of a module's functions, written into it, and calls with them (in `castle_wamr`) |
-| `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@gom` compiled, what `"gom4z"` gives, and the host's half (in `castle_wamr`): [below](#gom-classes) |
+| `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@reflect` compiled, what `"gom4z"` gives, and the host's half (in `castle_wamr`): [below](#reflect-classes) |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |
 | `fold.zig` | values known when compiling |
@@ -204,14 +204,14 @@ const back = place.inverse() * corner;                // (10, 0) mm
 - **`Point2`, `Point3`, `Direction2`, `Direction3`, `Transform2`, `Transform3`** are gom4z's, by its names and rules (`transform.zig` there): `translate`, `rotate`, `scale`, `skew` (in the plane), `frame`, `inverse`, `about(point)`, `det`, `rigid`, `in3`. In space `rotate` takes an axis: `Transform3.rotate(new Direction3(0, 0, 1), 30 * deg)`. Quarter turns are exact. None of them changes once made.
 - **A point's lengths are millimetres**: another unit is converted where the point is made, `convert<mm>(2 * inch)`. An angle may be in any unit of angle. A direction's numbers have no unit.
 - **What cannot be done stops the program**, with a message: undoing a transform that flattens (`valid` tells), turning about a direction 0 long.
-- **They lie in memory as gom4z's do**, unit and all, so a host reads one in place. A field of a `@gom` class that is one is gom4z's own value, in its type table; the program is given a copy, in millimetres.
+- **They lie in memory as gom4z's do**, unit and all, so a host reads one in place. A field of a `@reflect` class that is one is gom4z's own value, in its type table; the program is given a copy, in millimetres.
 
-### `@gom` classes
+### `@reflect` classes
 
 ```ts
 import { $prop, $derived, Length, Area, mm } from "gom4z";
 
-@gom export class Plate {
+@reflect export class Plate {
   width: Length = $prop(60 * mm, 10 * mm, 200 * mm);   // a parameter, and its limits
   height: Length = $prop(20 * mm);
   holes: i32 = $prop(4, 1, 12);
@@ -230,7 +230,7 @@ Plate
   area    1778 mm²
 ```
 
-- **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@gom` is marked too, and does not declare a field again.
+- **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@reflect` is marked too, and does not declare a field again.
 - **`$state(value)`** is what others follow. **`$prop(value, min, max)`** is state meant to be set from outside; its limits are the class's, the same for every object. **`$derived(expression)`** is worked out when it is read and something it read has changed, and is itself read-only. It cannot write state: told when compiling where it does so itself, when running where a function it calls does. A field with none of them is a plain one, which nothing follows.
 - **A value set from outside** keeps the unit it was given, and the program reads it in the field's: `width=3.5in` is 88.9 to it. One of another kind is refused.
 - **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_wamr`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.

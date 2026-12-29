@@ -35,7 +35,7 @@ pub const Runtime = @import("compile.zig").Runtime;
 pub const Problem = @import("compile.zig").Problem;
 pub const Reader = @import("compile.zig").Reader;
 pub const Note = @import("compile.zig").Note;
-/// What a program's classes marked `@gom` are.
+/// What a program's classes marked `@reflect` are.
 pub const Unit = @import("units.zig").Unit;
 /// The section of a module that says its functions' units.
 pub const types_section = @import("crossing.zig").section;

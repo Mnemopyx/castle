@@ -1,4 +1,4 @@
-//! `castle run`: a file compiled and run, and what its class marked `@gom`
+//! `castle run`: a file compiled and run, and what its class marked `@reflect`
 //! has shown, its parameters as the command line sets them.
 
 const std = @import("std");
@@ -10,7 +10,7 @@ const Gom = castle_wamr.gom.Gom;
 
 pub const help =
     \\  castle run <file.ts> [name=value …]
-    \\                    runs a file; then one of the class marked @gom that it
+    \\                    runs a file; then one of the class marked @reflect that it
     \\                    exports is made, its $prop fields set to what is
     \\                    given, and its fields are shown:
     \\                    castle run plate.ts width=90 thick="0.5 in"
@@ -54,14 +54,14 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8, out: *s
         for (made.gom.classes, 0..) |k, n| {
             if (!k.made or (class != null and !std.mem.eql(u8, class.?, k.name))) continue;
             if (found) |f| {
-                return files.refused(out, "it exports several classes marked @gom ({s}, {s}): which, with --class?", .{ made.gom.classes[f].name, k.name });
+                return files.refused(out, "it exports several classes marked @reflect ({s}, {s}): which, with --class?", .{ made.gom.classes[f].name, k.name });
             }
             found = @intCast(n);
         }
         break :blk found;
     } orelse {
-        if (class) |k| return files.refused(out, "{s}: no class marked @gom that it exports, made without arguments", .{k});
-        if (values.items.len > 0) return files.refused(out, "{s}: it exports no class marked @gom that is made without arguments", .{values.items[0]});
+        if (class) |k| return files.refused(out, "{s}: no class marked @reflect that it exports, made without arguments", .{k});
+        if (values.items.len > 0) return files.refused(out, "{s}: it exports no class marked @reflect that is made without arguments", .{values.items[0]});
         return true;
     };
     const g = &r.gom;
