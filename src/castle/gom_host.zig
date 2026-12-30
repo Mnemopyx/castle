@@ -12,10 +12,12 @@ const wasmtime = @import("wasmtime.zig");
 const Store = wasmtime.Store;
 pub const gom4z = @import("gom4z");
 const castle = @import("castle");
+const shared = @import("shared.zig");
 const calls = @import("calls.zig");
 const model = gom4z.model;
 const react = gom4z.react;
 const units = gom4z.units;
+const typeinfo = gom4z.typeinfo;
 const Description = castle.Description;
 const Obj = gom4z.Obj;
 const TypeId = gom4z.TypeId;
@@ -30,14 +32,18 @@ pub const World = struct {
     react: gom4z.React = undefined,
     /// Its objects' transactions and reactive state.
     cx: gom4z.Context = undefined,
+    /// What its registry says, for programs to read. Made when one asks.
+    types: ?shared.Types = null,
 
     pub fn init(w: *World, gpa: Allocator) void {
+        w.types = null;
         w.registry = .{ .structure_guard = true };
         w.react = .{ .r = &w.registry, .al = gpa };
         w.cx = .init(&w.react, gpa);
     }
     pub fn deinit(w: *World) void {
         const gpa = w.react.al;
+        if (w.types) |*t| t.deinit();
         w.cx.deinit();
         w.react.deinit();
         w.registry.deinit(gpa);
@@ -63,6 +69,8 @@ pub const Gom = struct {
     pins: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     held: std.AutoHashMapUnmanaged(struct { usize, u32 }, u32) = .empty,
     store: ?*Store = null,
+    /// Where the program reads of types.
+    types: ?*const shared.Types = null,
     deriving: ?*Deriving = null,
     /// The next value written is a limit of this field's.
     limit: ?struct { field: u32, max: bool } = null,
@@ -193,6 +201,44 @@ pub const Gom = struct {
             to.* = .{ .name = name, .parent = k.parent, .made = k.made, .fields = numbers, .type = type_ };
             try rt.registerClass(to.type, state.items, derived.items);
         }
+    }
+
+    /// Has the classes `of`, which are defined, and all else that `types`
+    /// has not got yet, told there.
+    pub fn tell(g: *Gom, types: *shared.Types, of: Description) (Error || error{Full})!void {
+        g.types = types;
+        var arena: std.heap.ArenaAllocator = .init(g.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const rt = g.cx.rt;
+        const told = try a.alloc(typeinfo.Told, of.classes.len);
+        for (of.classes, g.classes, told) |k, own, *to| {
+            const fields = try a.alloc(typeinfo.Told.Field, k.told.len);
+            for (k.told, fields) |x, *f| f.* = .{
+                .name = x.name,
+                .said = x.said,
+                .unit = x.unit,
+                .offset = x.offset,
+                .role = switch (x.role) {
+                    inline else => |r| @field(typeinfo.Role, @tagName(r)),
+                },
+                .type = switch (x.of) {
+                    .class => |i| g.classes[i].type,
+                    .number => |n| switch (n) {
+                        inline else => |t| try rt.r.valueType(rt.al, Zig(t)),
+                    },
+                    .other => .none,
+                },
+            };
+            to.* = .{
+                .type = own.type,
+                .full = k.full_name,
+                .fields = fields,
+                .kind = if (k.kind == .interface) .interface else null,
+                .flags = .{ .script = k.plain, .abstract = k.kind == .abstract },
+            };
+        }
+        try types.arena.sync(rt, told);
     }
 
     /// Before the module's instance goes; its objects go with it.
@@ -556,6 +602,8 @@ pub const natives: wasmtime.Natives = .{ .module = "gom", .all = &.{
     native("set_i64", setter(.i64), "(iiI)"),
     native("set_f32", setter(.f32), "(iif)"),
     native("set_f64", setter(.f64), "(iiF)"),
+    native("type", typeOf, "(i)i"),
+    native("types", typeCount, "()i"),
 } };
 
 fn native(name: []const u8, comptime f: fn (*Gom, [*]u64) void, signature: []const u8) wasmtime.Native {
@@ -568,6 +616,14 @@ fn native(name: []const u8, comptime f: fn (*Gom, [*]u64) void, signature: []con
 
 fn made(g: *Gom, slots: [*]u64) void {
     g.made(slots) catch |e| g.stop("{t}", .{e});
+}
+/// The number of one of the program's classes.
+fn typeOf(g: *Gom, slots: [*]u64) void {
+    slots[0] = @backingInt(g.classes[@as(u32, @truncate(slots[0]))].type);
+}
+/// How many there are: all of those are whole, for what the caller reads next.
+fn typeCount(g: *Gom, slots: [*]u64) void {
+    slots[0] = if (g.types) |t| t.arena.count() else 0;
 }
 fn limit(g: *Gom, slots: [*]u64) void {
     g.limit = .{ .field = @truncate(slots[0]), .max = @as(u32, @truncate(slots[1])) != 0 };

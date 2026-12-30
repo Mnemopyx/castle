@@ -165,4 +165,6 @@ test {
     _ = @import("gom_test.zig");
     _ = @import("dispatch_test.zig");
     _ = @import("calls_test.zig");
+    _ = @import("modules_test.zig");
+    _ = @import("shared_test.zig");
 }

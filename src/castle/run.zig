@@ -22,6 +22,12 @@ pub const Options = struct {
     /// By which those the program imports are checked: it is not run where
     /// they differ in a unit.
     given: []const calls.Given = &.{},
+    /// Where its classes and objects are to be, with other programs': each
+    /// has the type information of those before it, by the same numbers.
+    /// Null: a world of its own. It is one thread's at a time, starting and
+    /// running, and no two programs in it may have a class of one file and
+    /// name.
+    world: ?*gom_host.World = null,
 };
 
 /// A program that has run its statements, and whose functions and classes
@@ -32,9 +38,11 @@ pub const Running = struct {
     store: ?*Store = null,
     call: env.Call,
     outer: *env.Call,
-    world: gom_host.World = undefined,
+    /// Its own; `null`: it is another's.
+    own: ?gom_host.World = null,
+    world: *gom_host.World = undefined,
     gom: gom_host.Gom = undefined,
-    /// `world` and `gom` are.
+    /// `gom` is.
     made: bool = false,
     outer_gom: ?*gom_host.Gom,
     /// What its module says of its functions' units.
@@ -49,14 +57,26 @@ pub const Running = struct {
         r.* = .{ .gpa = gpa, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current, .arena = .init(gpa) };
         env.current = &r.call;
         errdefer r.end();
-        r.world.init(gpa);
-        r.gom.init(gpa, &r.world.cx, of) catch |e| {
-            r.world.deinit();
-            return if (e == error.OutOfMemory) error.OutOfMemory else error.NoEngine;
+        const world = options.world orelse blk: {
+            r.own = .{};
+            r.own.?.init(gpa);
+            break :blk &r.own.?;
         };
+        r.world = world;
+        r.gom.init(gpa, &world.cx, of) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NoEngine;
         r.made = true;
+        // Whether it reads type information.
+        var imports: wasmtime.Imports = .of(wasm);
+        const asks = while (imports.next()) |x| {
+            if (std.mem.eql(u8, x.module, castle.types_memory[0]) and std.mem.eql(u8, x.name, castle.types_memory[1])) break true;
+        } else false;
+        const compiler: wasmtime.Compiler = if (asks) .types else .fast;
+        if (asks) {
+            if (world.types == null) world.types = try .init();
+            r.gom.tell(&world.types.?, of) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NoEngine;
+        }
         gom_host.current = &r.gom;
-        r.linker = try .init(gpa, .fast, &.{ env.natives, gom_host.natives });
+        r.linker = try .init(gpa, compiler, &.{ env.natives, gom_host.natives });
         for (options.natives) |n| try r.linker.?.add(n);
         r.types = calls.Types.of(r.arena.allocator(), wasm) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
@@ -70,7 +90,7 @@ pub const Running = struct {
             return null;
         }
         var why: wasmtime.Why = .{};
-        const module = wasmtime.Module.load(wasm, .fast, &why) orelse {
+        const module = wasmtime.Module.load(wasm, compiler, &why) orelse {
             try out.print("Not run: {s}\n", .{why.told()});
             r.end();
             return null;
@@ -80,9 +100,10 @@ pub const Running = struct {
         r.store = x;
         r.gom.store = x;
         // The statements are the module's start: an instance has run them.
-        r.world.cx.txns.begin();
+        if (asks) try x.provideTypes(&world.types.?);
+        world.cx.txns.begin();
         const fine = x.instantiate(module);
-        r.world.cx.txns.end();
+        world.cx.txns.end();
         if (r.call.failed) return error.WriteFailed;
         if (!fine) {
             if (!r.call.aborted) try env.stopped(x.why(), out);
@@ -119,8 +140,8 @@ pub const Running = struct {
     pub fn end(r: *Running) void {
         if (r.made) {
             r.gom.deinit();
-            r.world.deinit();
         }
+        if (r.own) |*w| w.deinit();
         if (r.store) |x| x.deinit();
         if (r.linker) |l| l.deinit();
         r.arena.deinit();

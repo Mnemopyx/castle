@@ -213,6 +213,7 @@ const Made = struct {
         try p.readImports(file);
         if (p.problems.items.len > 0) return false;
         try p.link(from);
+        try p.checkCrossed();
         s.names_before = try s.names.clone(a);
         if (try s.changes(file)) try s.retire();
         for (file.element.members.keys(), file.element.members.values()) |name, *e| {

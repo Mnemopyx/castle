@@ -184,8 +184,10 @@ pub const Expr = union(enum) {
     un: struct { op: Op, x: *const Expr },
     bin: struct { op: Op, x: *const Expr, y: *const Expr },
     /// Memory at `at` (none: 0) plus a fixed offset.
-    /// `bytes`: only so many of it, the rest its sign or 0.
-    load: struct { type: Val, at: ?*const Expr = null, offset: u32, bytes: ?u8 = null, signed: bool = false },
+    /// `bytes`: only so many of it, the rest its sign or 0. `types`: of the
+    /// memory of type information (`Program.types_memory`), not the
+    /// program's. There is no store to that.
+    load: struct { type: Val, at: ?*const Expr = null, offset: u32, bytes: ?u8 = null, signed: bool = false, types: bool = false },
     /// One byte of it, as an i32.
     load_byte: struct { at: *const Expr, offset: u32 },
     /// `bytes`: only the lowest of it.
@@ -326,6 +328,11 @@ pub const Body = struct {
 pub const Program = struct {
     /// By what module and name it is imported.
     pub const host_memory = [2][]const u8{ "castle", "memory" };
+
+    /// The host's type information, which a program that has a load of it
+    /// imports: 16 MB, and no more.
+    pub const types_memory = [2][]const u8{ "castle", "types" };
+    pub const types_pages = 256;
 
     /// Functions of the host's.
     imports: []const Host = &.{},

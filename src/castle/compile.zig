@@ -8,6 +8,7 @@ const convert = @import("convert.zig");
 const optimize = @import("optimize.zig");
 const wasm = @import("wasm.zig");
 const gom = @import("gom.zig");
+const modules = @import("modules.zig");
 
 pub const Note = convert.Note;
 pub const Problem = program.Problem;
@@ -32,6 +33,9 @@ pub const Options = struct {
     uses: []const Use = &.{},
     /// Faster and smaller (`optimize.zig`), in more time.
     optimize: bool = false,
+    /// Other files may import what it makes, without the source
+    /// (`modules.zig`). All functions are in it, exported or not.
+    library: bool = false,
 };
 
 pub const Compiled = struct {
@@ -82,6 +86,8 @@ pub fn compile(gpa: Allocator, source: []const u8, options: Options) Allocator.E
     const a = arena.allocator();
     var p: program.Program = .{ .a = a, .gpa = gpa, .reader = options.reader, .no_assert = options.no_assert, .runtime = options.runtime, .uses = options.uses, .resolver = .{ .a = a } };
     errdefer p.deinit();
+    var making: modules.Making = .{};
+    if (options.library) p.making = &making;
     var notes: convert.Notes = .empty;
     var described: gom.Description = .{};
     var bytes: ?[]const u8 = null;
@@ -92,11 +98,30 @@ pub fn compile(gpa: Allocator, source: []const u8, options: Options) Allocator.E
         if (p.failed) return error.OutOfMemory;
         if (p.problems.items.len == 0) {
             bytes = try wasm.programBytes(a, if (options.optimize) try optimize.program(a, made.program) else made.program);
+            if (options.library) bytes = try importable(gpa, a, bytes.?, source, options);
         }
     }
     const files = try a.alloc(Compiled.File, p.files.count());
     for (p.files.values(), files) |f, *to| to.* = .{ .name = f.name, .tree = f.tree.? };
     return .{ .files = files, .problems = p.problems.items, .wasm = bytes, .notes = notes, .gom = described, .arena = arena };
+}
+
+/// `module` with what others need to import it.
+fn importable(gpa: Allocator, a: Allocator, module: []const u8, source: []const u8, options: Options) Allocator.Error![]const u8 {
+    var makings = [2]modules.Making{ .{ .keeps = true }, .{ .keeps = true, .shift = .second } };
+    var programs: [2]program.Program = undefined;
+    for (&programs, &makings) |*p, *making| p.* = .{ .a = a, .gpa = gpa, .reader = options.reader, .no_assert = options.no_assert, .runtime = options.runtime, .uses = options.uses, .resolver = .{ .a = a }, .making = making };
+    defer for (&programs) |*p| p.deinit();
+    for (&programs) |*p| {
+        const file = (try p.read(options.name, source)).?;
+        _ = try convert.convert(p, file, options.export_runtime);
+        if (p.failed) return error.OutOfMemory;
+        std.debug.assert(p.problems.items.len == 0);
+    }
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, module);
+    try wasm.addCustom(&out, a, modules.section, try modules.write(a, &makings[0], &makings[1]));
+    return out.items;
 }
 
 /// A problem, with the line it is in, where it is in one: a `--use` that

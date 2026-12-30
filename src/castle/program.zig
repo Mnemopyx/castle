@@ -19,6 +19,7 @@ const Operator = classes.Operator;
 const Signature = classes.Signature;
 const Resolver = @import("resolve.zig").Resolver;
 const gom = @import("gom.zig");
+const modules = @import("modules.zig");
 const Target = @import("resolve.zig").Target;
 const Node = as.Node;
 const Range = as.ast.Range;
@@ -311,6 +312,8 @@ pub const ClassPrototype = struct {
     versions: std.ArrayList(OperatorOf) = .empty,
     /// Marked `@reflect` (`gom.zig`).
     gom: bool = false,
+    /// Whether its own fields are the host's, once that was asked.
+    hosted: ?bool = null,
     /// It says nothing of what it extends.
     extends_object: bool = false,
 
@@ -376,6 +379,10 @@ pub const File = struct {
     stars: std.ArrayList(*File) = .empty,
     /// `import * as` this file.
     spaces: std.ArrayList(*Element) = .empty,
+    /// The compiled module it came in, and what it was called when that was
+    /// compiled.
+    of: ?*modules.Module = null,
+    called: []const u8 = "",
     /// Functions outside classes marked `@operator`.
     operators: std.ArrayList(OperatorOf) = .empty,
     compiled: bool = false,
@@ -386,6 +393,7 @@ pub const File = struct {
 
     /// Without its folders.
     pub fn simpleName(f: *const File) []const u8 {
+        if (f.of != null) return f.called;
         const slash = std.mem.lastIndexOfScalar(u8, f.path, '/') orelse return f.path;
         return f.path[slash + 1 ..];
     }
@@ -399,6 +407,7 @@ pub const File = struct {
 
 const QueuedImport = struct { file: *File, local: *const Node, foreign: ?*const Node, path: []const u8 };
 const QueuedExport = struct { local: *const Node, outside: *const Node, path: ?[]const u8 };
+const Crossed = struct { by: *File, at: *const Node, from: *File, e: *Element };
 const QueuedStar = struct { file: *File, path: []const u8, node: *const Node };
 
 /// How memory is looked after, by which of asc's runtimes.
@@ -465,11 +474,19 @@ pub const Program = struct {
     /// It must outlive this, and have been made with the same allocator.
     shelf: ?*Shelf = null,
     problems: std.ArrayList(Problem) = .empty,
+    /// The file asked for is there, but not one to import.
+    unreadable: bool = false,
     /// Out of memory while a problem was reported.
     failed: bool = false,
     /// Every file of it is there: not at a prompt, where "gom4z" cannot be
     /// imported.
     whole: bool = true,
+    /// For others to import; null: it is not (`modules.zig`).
+    making: ?*modules.Making = null,
+    /// Compiled modules it imports.
+    modules: std.ArrayList(*modules.Module) = .empty,
+    /// What is imported from these, to be looked at when all is known.
+    crossed: std.ArrayList(Crossed) = .empty,
     /// Castle's own "gom4z", where the program imports it (`gom.zig`).
     gom: ?*File = null,
     /// It has versions of functions, or operators outside classes. In one
@@ -513,6 +530,10 @@ pub const Program = struct {
         try p.problems.append(p.a, new);
     }
 
+    pub fn shift(p: *const Program) modules.Shift {
+        return if (p.making) |m| m.shift else .{};
+    }
+
     // Reading files
 
     /// The first file and all it imports. Null: they have problems.
@@ -522,6 +543,7 @@ pub const Program = struct {
         try p.readImports(first);
         if (p.study) |s| s.read = p.problems.items.len else if (p.problems.items.len > 0) return null;
         try p.link(0);
+        try p.checkCrossed();
         for (p.uses) |u| try p.use(first, u);
         markExports(first);
         return first;
@@ -575,8 +597,14 @@ pub const Program = struct {
             try seen.put(p.a, path, {});
             file = try p.open(path) orelse {
                 const w = wanted.get(path).?;
-                try p.report(w.by, .file_not_found, w.at.range, &.{try std.fmt.allocPrint(p.a, "{s}.ts", .{path})});
+                try p.report(w.by, if (p.unreadable) .module_not_importable else .file_not_found, w.at.range, &.{try std.fmt.allocPrint(p.a, "{s}.{s}", .{ path, if (p.unreadable) "wasm" else "ts" })});
+                p.unreadable = false;
                 continue;
+            };
+            if (file.?.of) |m| if (m.by == null) {
+                const w = wanted.get(path).?;
+                m.by = w.by;
+                m.at = w.at.range;
             };
         }
     }
@@ -634,7 +662,74 @@ pub const Program = struct {
             if (p.files.get(real)) |f| return f;
             return try p.parse(real, text);
         }
+        const name = try std.mem.concat(p.a, u8, &.{ path, ".wasm" });
+        if (try reader.read(reader.context, p.a, name)) |bytes| {
+            const m = try modules.Module.open(p, path, bytes) orelse {
+                p.unreadable = true;
+                return null;
+            };
+            try p.modules.append(p.a, m);
+            return m.fileAt(p, path);
+        }
+        // One of those another was compiled with.
+        for (p.modules.items) |m| if (try m.fileAt(p, path)) |f| return f;
         return null;
+    }
+
+    /// A file of a compiled module. What its text lacks is known.
+    pub fn parseLinked(p: *Program, path: []const u8, text: []const u8, of: *modules.Module, called: []const u8) Error!*File {
+        const f = try p.taken(path);
+        f.of = of;
+        f.called = called;
+        f.tree = try as.parse(p.gpa, text, .{});
+        return f;
+    }
+
+    /// Of what other files import from compiled modules: only what is marked
+    /// `@reflect` says of itself what they must know.
+    pub fn checkCrossed(p: *Program) Error!void {
+        for (p.crossed.items) |x| {
+            const m = x.from.of.?;
+            const dispatch = @import("dispatch.zig");
+            const all: []const dispatch.Version = if (x.e.what == .multi) try dispatch.versionsOf(p.a, x.e) else &.{.{ .e = x.e }};
+            for (all) |v| {
+                const e = v.e;
+                if (e.file.of == null or e.file.of == x.by.of) continue;
+                if (e.what == .class and !e.what.class.gom) {
+                    try p.report(x.by, .module_class_untagged, x.at.range, &.{ e.name, m.path });
+                    break;
+                }
+                const k = untagged: switch (e.what) {
+                    .function => |*f| {
+                        if (f.generic()) continue;
+                        const s = (try p.resolver.function(e, null, .empty, false) orelse continue).signature;
+                        for (s.params) |t| if (untaggedIn(t)) |k| break :untagged k;
+                        break :untagged untaggedIn(s.result);
+                    },
+                    .global => untaggedIn(try p.resolver.globalType(e, false) orelse continue),
+                    else => null,
+                } orelse continue;
+                try p.report(x.by, .module_takes_untagged, x.at.range, &.{ e.name, k.prototype.name, m.path });
+                break;
+            }
+        }
+        p.crossed = .empty;
+    }
+
+    fn untaggedIn(t: Type) ?*Class {
+        if (t.class()) |k| {
+            if (k.prototype.file.of != null and !k.prototype.what.class.gom) return k;
+            for (k.arguments orelse &.{}) |x| if (untaggedIn(x)) |y| return y;
+        }
+        if (t.signature()) |s| {
+            for (s.params) |x| if (untaggedIn(x)) |y| return y;
+            return untaggedIn(s.result);
+        }
+        return null;
+    }
+
+    fn cross(p: *Program, by: *File, at: *const Node, from: *File, e: *Element) Error!void {
+        if (from.of != null and from.of != by.of) try p.crossed.append(p.a, .{ .by = by, .at = at, .from = from, .e = e });
     }
 
     /// The path of the file an import or export names.
@@ -716,6 +811,7 @@ pub const Program = struct {
                     i += 1;
                     continue;
                 } else try p.space(f, q.local, q.file);
+                if (q.foreign) |n| try p.cross(q.file, n, f, e);
                 _ = try p.put(&q.file.element, name, e, q.local);
                 _ = p.imports.orderedRemove(i);
                 more = true;
@@ -730,6 +826,7 @@ pub const Program = struct {
                 const from_ = try p.found(path) orelse continue;
                 if (try p.foreign(name, from_)) |e| {
                     try p.exportAs(file, outside, e);
+                    try p.cross(file, q.local, from_, e);
                 } else try p.report(file, .module_has_no_exported_member, q.local.range, &.{ path, name });
             } else if (file.element.member(name) orelse try p.global(name)) |e| {
                 try p.exportAs(file, outside, e);
@@ -879,10 +976,7 @@ pub const Program = struct {
         const c = &e.what.class;
         const d = c.node;
         // To asc a decorator like any other it does not know.
-        if (p.gom != null and !p.file.library) for (d.decorators) |x| {
-            const name = x.data.decorator.name;
-            if (name.data == .identifier and std.mem.eql(u8, name.data.identifier.text, "reflect")) c.gom = true;
-        };
+        c.gom = p.reflected(d);
         if (d.implements) |all| if (all.len > 0) {
             if (e.decorators.contains(.unmanaged)) {
                 try p.report(p.file, .unmanaged_classes_cannot_implement_interfaces, d.name.range.join(all[all.len - 1].range), &.{});
@@ -910,8 +1004,17 @@ pub const Program = struct {
         };
     }
 
+    fn reflected(p: *const Program, d: *const Node.Class) bool {
+        if (p.file.library or (p.gom == null and p.making == null and p.modules.items.len == 0)) return false;
+        return for (d.decorators) |x| {
+            const name = x.data.decorator.name;
+            if (name.data == .identifier and std.mem.eql(u8, name.data.identifier.text, "reflect")) break true;
+        } else false;
+    }
+
     fn interface(p: *Program, e: *Element) Error!void {
         const d = e.what.class.node;
+        e.what.class.gom = p.reflected(d);
         if (d.extends != null) try p.extends.append(p.a, e);
         for (d.members) |m| switch (m.data) {
             .field => |f| {
@@ -1184,6 +1287,8 @@ pub const Program = struct {
     }
 
     fn standsFor(p: *Program, m: *Element, old: *Element) Error!void {
+        if (old.file.of) |of| if (m.file.of != of and old.decorators.contains(.@"inline"))
+            try p.report(m.file, .module_inline_overridden, m.node.?.range, &.{ old.name, of.path });
         markOverridden(old);
         try old.what.function.overrides.put(p.a, m, {});
     }
@@ -1364,6 +1469,7 @@ pub const Program = struct {
             const local = m.data.import_member.renamed orelse name;
             if (try p.found(path)) |f| if (try p.foreign(name.data.identifier.text, f)) |e| {
                 _ = try p.put(&p.file.element, local.data.identifier.text, e, local);
+                try p.cross(p.file, name, f, e);
                 continue;
             };
             try p.imports.append(p.a, .{ .file = p.file, .local = local, .foreign = name, .path = path });
@@ -1501,7 +1607,7 @@ pub const Program = struct {
         return (try p.global(name)).?;
     }
 
-    fn libraryFile(p: *Program, path: []const u8) Error!*File {
+    pub fn libraryFile(p: *Program, path: []const u8) Error!*File {
         if (p.files.get(path)) |f| return f;
         const from = p.files.count();
         // In the middle of taking in others, maybe.
@@ -1645,14 +1751,14 @@ pub fn nameOf(n: *const Node) []const u8 {
     return if (n.data == .constructor) "constructor" else n.data.identifier.text;
 }
 
-fn folderOf(path: []const u8) []const u8 {
+pub fn folderOf(path: []const u8) []const u8 {
     const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return ".";
     return if (slash == 0) "." else path[0..slash];
 }
 
 /// A path without `.` and `..` where that can be; above the first folder
 /// they stay, in front.
-fn normalized(a: Allocator, path: []const u8) Error![]const u8 {
+pub fn normalized(a: Allocator, path: []const u8) Error![]const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |part| {

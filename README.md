@@ -40,6 +40,8 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `units.zig` | units of numbers, `f64<mm>`: [below](#units) |
 | `crossing.zig`, `calls.zig` | the units of a module's functions, written into it, and calls with them (in `castle_run`) |
 | `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@reflect` compiled, what `"gom4z"` gives, and the host's half (in `castle_run`): [below](#reflect-classes) |
+| `modules.zig` | compiled modules that other files import without their source: [below](#compiled-modules) |
+| `shared.zig` | type information that Zig and scripts share (in `castle_run`): [below](#type-information) |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |
 | `fold.zig` | values known when compiling |
@@ -258,12 +260,47 @@ Plate
   area    1778 mm²
 ```
 
+- **The tag alone** gives a class an entry in the type table, its name and fields, and lets [other modules import it](#compiled-modules). Its objects stay in Wasm's memory, as fast as any. The rest of this list is about a class that has one of `$prop`, `$state` and `$derived`, or extends one that does.
 - **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@reflect` is marked too, and does not declare a field again.
 - **`$state(value)`** is what others follow. **`$prop(value, min, max)`** is state meant to be set from outside; its limits are the class's, the same for every object. **`$derived(expression)`** is worked out when it is read and something it read has changed, and is itself read-only. It cannot write state: told when compiling where it does so itself, when running where a function it calls does. A field with none of them is a plain one, which nothing follows.
 - **A value set from outside** keeps the unit it was given, and the program reads it in the field's: `width=3.5in` is 88.9 to it. One of another kind is refused.
 - **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_run`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.
 
 Not there: effects, `60 mm` for `60 * mm`, `"gom4z"` at the prompt, and letting go of an object before the program ends.
+
+### Compiled modules
+
+```
+$ castle-compile curves.ts -o curves.wasm --library
+```
+
+A file may then `import { Curve, area } from "./curves"` with only `curves.wasm` there. What it can do is what it could do with the source: extend the classes, override their methods, add versions of a `@multi` function, and be compiled with `--library` in turn. Each call is still picked while compiling, and all goes into one module.
+
+- **Nothing else is written for it:** no header. `curves.wasm` runs as before; one section more, `castle.module`, says what is in it.
+- **What is in it as compiled code:** functions and methods. **As text:** generic functions, `@inline` ones, first values and the file's own statements, since an importer has to compile those anew.
+- **A class** that others import is marked `@reflect`, and so is one that an exported function takes or gives; so is a class that extends one of those. Functions need no mark.
+- **Only imports count.** A file sees the versions that what it imports has or brings. A module keeps what it chose when it was compiled: a version added later is for the files that see it. Methods are different, as always: one overridden in a later file answers everywhere.
+- **Compiled against another version** of a class than the one there: refused, and the class is named.
+
+### Type information
+
+```ts
+import { typeInfo, TypeInfo } from "gom4z";
+
+const t = typeInfo<Plate>();
+for (let i = 0; i < t.fields.length; i++) {
+  const f = t.fields[i];
+  console.log(`${f.name}: ${f.typeName} ${f.rune}`);   // width: f64<mm> prop
+}
+TypeInfo.find("curves/Curve");                          // or null
+```
+
+There is one block of it (gom4z's `typeinfo.zig` has its form). Zig writes it, and every program that asks reads it in place, without a copy: the host's types first, then each program's `@reflect` classes, by numbers that never change. `Running.start` with the same `world` gives several programs one block.
+
+- **It cannot be written by a program.** It is a second memory of the module's, whose pages are mapped to be read only; Zig has a mapping of its own. A store there stops the call with an error, and the program can be called again.
+- **But `memory.fill` or `memory.copy` into it ends the whole process**, since Wasmtime does not recover from a fault in those. Castle never writes either for that memory. Do not give it to a module from elsewhere without looking for them first.
+- **A program that does not ask** has one memory and the module it always had.
+- 16 MB, for 65,536 types, is set aside; what is used takes memory. Not there: the functions of a class, its version hashes, and calls from Zig to a script's methods or through a script's interface.
 
 ## The same as asc, mistakes included
 

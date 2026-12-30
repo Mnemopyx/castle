@@ -71,7 +71,7 @@ pub const Made = struct {
 
 /// What is before an object in memory: its block's size, two numbers of the
 /// memory manager's, its class's ID and its own size.
-const overhead = 20;
+pub const overhead = 20;
 const id_at = 12;
 
 fn blockStart(at: u64) u64 {
@@ -117,7 +117,7 @@ fn storedValues(c: *Converter, t: Type, values: []const Expr, id: u32, gc: u32) 
 
 /// The address of a text. It is WTF-8: half a surrogate pair may stand
 /// alone.
-fn stringAt(c: *Converter, text: []const u8) Error!u32 {
+pub fn stringAt(c: *Converter, text: []const u8) Error!u32 {
     const got = try c.made.strings.getOrPut(c.a, text);
     if (!got.found_existing) {
         const units = std.unicode.wtf8ToWtf16LeAlloc(c.a, text) catch |e| switch (e) {
@@ -143,7 +143,7 @@ pub fn functionObject(c: *Converter, f: *Function) Error!i32 {
         const k = try c.p.resolver.library("Function", &.{f.signature.asType()});
         const payload = try c.a.alloc(u8, k.size);
         @memset(payload, 0);
-        putField(k, payload, "_index", @intCast(c.made.table.items.len));
+        putField(k, payload, "_index", @as(u32, @intCast(c.made.table.items.len)) + c.p.shift().table);
         f.object = try stored(c, k.id, payload, 0);
     }
     return @intCast(f.object.?);
@@ -227,7 +227,7 @@ pub fn downcast(c: *Converter, x: *const Expr, t: Type, to: Type, node: *const N
 
 // instanceof
 
-fn checkOf(c: *Converter, of: *const Element) Error!u32 {
+pub fn checkOf(c: *Converter, of: *const Element) Error!u32 {
     const got = try c.made.checks.getOrPut(c.a, of);
     if (!got.found_existing) got.value_ptr.* = try c.functionless(null);
     return got.value_ptr.*;
@@ -253,7 +253,9 @@ pub fn instanceOf(c: *Converter, node: *const Node, s: @FieldType(Node.Data, "in
     const maybe_null = t.isNullable() and !to.isNullable();
     if ((if (maybe_null) t.nonNull() else t).assignable(to, false))
         return if (maybe_null) m.bin(.i32_ne, x, try m.int(0)) else known(c, x, true);
-    if (t.below(to)) {
+    // What implements it may yet be compiled, where others import this.
+    const later = c.p.making != null and to.class() != null and to.class().?.isInterface();
+    if (t.below(to) or (later and t.class() != null)) {
         if (!t.isUnmanaged() and !to.isUnmanaged()) return checked(c, x, t, &to.class().?.self);
         c.report(.operator_cannot_be_applied_to_types_and, node.range, &.{ "instanceof", t.text(), to.text() });
     }
@@ -666,7 +668,7 @@ pub fn fieldAccess(c: *Converter, f: *Function) E {
     const m = c.m;
     const k = f.element.class().?;
     const x = k.self.member(program.nameOf(f.node.name)).?.what.property.instance.?;
-    if (gom.isGom(k)) return gom.access(c, f, x);
+    if (gom.isHosted(c.p, k)) return gom.access(c, f, x);
     const t = x.type;
     const offset = x.offset orelse return c.trap();
     const bytes: ?u8 = if (t.isSmall()) t.bytes() else null;
@@ -689,7 +691,7 @@ fn allocated(c: *Converter, k: *const Class, i: u32) E {
     else
         try m.call((try library(c, "__new")).callee(), &.{ try m.int(@intCast(k.size)), try m.int(@intCast(k.id)) });
     c.type = k.asType();
-    if (gom.isGom(k)) return m.when(try m.un(.i32_eqz, try m.get(i)), &.{ try c.put(i, x), try gom.allocated(c, @constCast(k), try m.get(i)) });
+    if (gom.isHosted(c.p, k)) return m.when(try m.un(.i32_eqz, try m.get(i)), &.{ try c.put(i, x), try gom.allocated(c, @constCast(k), try m.get(i)) });
     return m.when(try m.un(.i32_eqz, try m.get(i)), &.{try c.put(i, x)});
 }
 
@@ -718,6 +720,8 @@ fn initialized(c: *Converter, k: *const Class, out: *List) Error!void {
 pub fn checkFields(c: *Converter, k: *Class) Error!void {
     if (k.checked_fields) return;
     k.checked_fields = true;
+    // When it was compiled.
+    if (k.prototype.file.of != null) return;
     try checkFieldsIn(c, k, try c.flowOf(k.constructor.?));
 }
 

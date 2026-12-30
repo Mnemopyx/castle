@@ -39,6 +39,9 @@ pub const Note = @import("compile.zig").Note;
 pub const Unit = @import("units.zig").Unit;
 /// The section of a module that says its functions' units.
 pub const types_section = @import("crossing.zig").section;
+/// By what module and name a program imports type information.
+pub const types_memory = ir.Program.types_memory;
+pub const types_pages = ir.Program.types_pages;
 pub const Description = @import("gom.zig").Description;
 
 /// What a source says about itself, for editors.

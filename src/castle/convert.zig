@@ -76,12 +76,18 @@ pub const Converted = struct {
 pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Converted {
     const a = p.a;
     var c: Converter = .{ .a = a, .m = .{ .a = a }, .p = p, .flow = &file.flow, .file = file, .body = undefined };
+    c.memory += p.shift().memory;
     var main: List = .empty;
     c.body = &main;
     try c.compileFile(file);
     try c.exportAll(file);
     try gom.exported(&c, file);
     try gom.derive(&c);
+    if (p.making != null) {
+        // Others may need any of it.
+        try c.unused();
+        c.file = file;
+    }
     if (export_runtime) for ([_][]const u8{ "__new", "__pin", "__unpin", "__collect", "__rtti_base" }) |name| {
         const e = (try p.global(name)).?;
         try c.exportOne(name, e);
@@ -98,6 +104,11 @@ pub fn convert(p: *program.Program, file: *File, export_runtime: bool) Error!Con
         try c.unused();
         return .{ .program = .{ .imports = &.{}, .functions = &.{} }, .notes = c.notes };
     }
+    if (p.making) |k| if (k.keeps) {
+        k.made = try a.create(Converter);
+        k.made.?.* = c;
+        return .{ .program = .{ .imports = &.{}, .functions = &.{} }, .notes = c.notes };
+    };
     const m = c.m;
     const data_end: u32 = @intCast(std.mem.alignForward(u64, c.memory, 4));
     const end = data_end + if (p.runtime == .incremental) @as(u32, stack.size) else 0;
@@ -165,6 +176,8 @@ pub const Converter = struct {
     p: *program.Program,
     notes: Notes = .empty,
     imports: std.ArrayList(ir.Program.Host) = .empty,
+    /// Of `imports`, those with a declaration.
+    imported: std.AutoHashMapUnmanaged(u32, *Function) = .empty,
     functions: std.ArrayList(ir.Program.Function) = .empty,
     /// Those of `functions` with a name, by index.
     sources: std.ArrayList(?*Function) = .empty,
@@ -372,7 +385,7 @@ pub const Converter = struct {
         var i: usize = 0;
         while (i < c.p.files.count()) : (i += 1) {
             const f = c.p.files.values()[i];
-            if (f.library) continue;
+            if (f.library or f.of != null) continue;
             c.file = f;
             try c.compileFile(f);
             try c.unusedIn(&f.element.members, f);
@@ -653,7 +666,7 @@ pub const Converter = struct {
 
     /// Its value may be read or set here; where it is not marked `@lazy`,
     /// its declaration must have been passed.
-    fn ready(c: *Converter, e: *Element, at: *const Node) Error!bool {
+    pub fn ready(c: *Converter, e: *Element, at: *const Node) Error!bool {
         const g = &e.what.global;
         const now = g.ambient or g.unit or e.decorators.contains(.lazy) or e.decorators.contains(.builtin);
         if (g.state == .new and now) return c.global(e);
@@ -822,6 +835,7 @@ pub const Converter = struct {
     pub fn functionNow(c: *Converter, f: *Function) Error!bool {
         if (f.state != .new) return f.state == .compiled;
         const e = f.element;
+        if (e.file.of) |of| if (f.node.body == null and !f.node.flags.ambient and try of.compile(c, f)) return true;
         const result = f.signature.result;
         const parameters = f.parameters();
         for (parameters, 0..) |p, i| {
@@ -840,6 +854,7 @@ pub const Converter = struct {
             defer c.file = outer_file;
             c.file = e.file;
             const from = try c.importName(e);
+            try c.imported.put(c.a, f.index.?, f);
             try c.imports.append(c.a, .{ .from = from, .params = try c.paramsOf(f), .result = valOf(result) });
             try c.crossing.import(c.p, from.module, from.name, f.signature);
             return true;
@@ -1916,7 +1931,7 @@ pub const Converter = struct {
             .property => |p| {
                 if (p.isField()) {
                     if (gom.isDerived(c, p)) return c.fail(fixed, from.range, &.{try p.element.internalName(c.a)});
-                    if (c.gom.deriving) |f| if (f == c.flow.source.function and gom.isGom(p.element.class().?))
+                    if (c.gom.deriving) |f| if (f == c.flow.source.function and gom.isHosted(c.p, p.element.class().?))
                         return c.fail(.gom_derived_writes, from.range, &.{p.element.name});
                     if (p.element.flags.readonly and (!c.inConstructor() or p.element.what.property.initializer() != null))
                         return c.fail(fixed, from.range, &.{try p.element.internalName(c.a)});
@@ -2544,7 +2559,9 @@ pub const Converter = struct {
         const to = if (overridden and !through_super) try objects.chooser(c, f) else f;
         c.type = s.result;
         try c.holdArguments(s, args);
-        return m.e(.{ .call = .{ .f = to.callee(), .args = args } });
+        const x = try m.e(.{ .call = .{ .f = to.callee(), .args = args } });
+        if (through_super) if (c.p.making) |k| try k.direct.put(c.a, x, {});
+        return x;
     }
 
     /// A call of a function that is a value.

@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 pub const c = @import("wasmtime");
 /// Wasmtime's.
 pub const version = c.WASMTIME_VERSION;
+const shared = @import("shared.zig");
 const Raw = c.wasmtime_val_raw_t;
 
 /// The compiler a module is for. What meets must have the same one.
@@ -26,10 +27,12 @@ pub const Compiler = enum {
     /// Winch, where Wasmtime has it for sure: compiled in one pass, some
     /// three times as soon, and slower to run. For what runs once.
     quick,
+    /// `fast`, for programs that read type information (`shared.zig`).
+    types,
 };
 
 var lock: std.atomic.Mutex = .unlocked;
-var engines: [2]?*c.wasm_engine_t = .{ null, null };
+var engines: [3]?*c.wasm_engine_t = @splat(null);
 
 /// The program's one engine for `compiler`, made on first use and there to
 /// its end: from any thread.
@@ -48,6 +51,7 @@ fn engine(compiler: Compiler) error{NoEngine}!*c.wasm_engine_t {
     c.wasmtime_config_parallel_compilation_set(g, false);
     // Loops and calls look whether they are to stop.
     c.wasmtime_config_epoch_interruption_set(g, true);
+    if (compiler == .types) shared.configure(g);
     one.* = c.wasm_engine_new_with_config(g) orelse return error.NoEngine;
     return one.*.?;
 }
@@ -329,6 +333,17 @@ pub const Store = struct {
         if (c.wasmtime_memory_new(x.cx, ty, &e.of.memory) != null) return error.NoEngine;
         if (c.wasmtime_linker_define(x.linker.l, x.cx, module.ptr, module.len, name.ptr, name.len, &e) != null) return error.NoEngine;
         x.mem = e.of.memory;
+    }
+
+    /// Type information, for modules that import it; the compiler is
+    /// `.types`.
+    pub fn provideTypes(x: *Store, types: *const shared.Types) error{NoEngine}!void {
+        var e: c.wasmtime_extern_t = .{ .kind = c.WASMTIME_EXTERN_MEMORY, .of = .{ .memory = try types.memory(x.cx) } };
+        const module, const name = shared.from;
+        if (c.wasmtime_linker_define(x.linker.l, x.cx, module.ptr, module.len, name.ptr, name.len, &e)) |y| {
+            c.wasmtime_error_delete(y);
+            return error.NoEngine;
+        }
     }
 
     /// Makes an instance of `m` and runs its start; false: it did not get

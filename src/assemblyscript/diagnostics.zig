@@ -232,6 +232,14 @@ pub const Code = enum(u16) {
     unit_with_offset = 9011,
     unit_not_known = 9012,
     type_is_not_a_unit = 9013,
+    // Of compiled modules that files import (`castle/modules.zig`).
+    module_not_importable = 9014,
+    module_changed = 9015,
+    module_class_untagged = 9016,
+    module_takes_untagged = 9017,
+    module_inline_overridden = 9018,
+    // Of type information (`castle/gom.zig`).
+    type_not_known = 9019,
 
     /// The message, `{0}` standing for the problem's argument.
     pub fn message(code: Code) []const u8 {
@@ -456,6 +464,12 @@ pub const Code = enum(u16) {
             .unit_unknown => "gom4z has no unit '{0}'. One of your own is worth something: '@unit const {0} = 4 * mm'.",
             .unit_with_offset => "'{0}' does not start at zero, so it cannot be a number's unit.",
             .type_is_not_a_unit => "'{0}' is not a unit.",
+            .module_not_importable => "'{0}' was not compiled for other files to import, or by another Castle or for another runtime: compile it with 'castle --library'.",
+            .module_changed => "'{0}' is not as it was when '{1}' was compiled: compile '{1}' again.",
+            .type_not_known => "There is no type information of '{0}': only a class or interface marked '@reflect' has some.",
+            .module_class_untagged => "'{0}' is not marked '@reflect', so files that '{1}' was not compiled with cannot import it.",
+            .module_takes_untagged => "'{0}' has '{1}' in its type, which is not marked '@reflect', so files that '{2}' was not compiled with cannot import it.",
+            .module_inline_overridden => "'{0}' is made part of what calls it in '{1}', which is compiled already, so nothing can stand for it here.",
             .unit_not_known => "What a unit is worth is a number above 0, or that times or by other units, known while compiling.",
         };
     }

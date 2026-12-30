@@ -47,7 +47,7 @@ pub const Resolver = struct {
     a: Allocator,
     /// The names of those that were made.
     functions: std.StringHashMapUnmanaged(void) = .empty,
-    signatures: std.StringHashMapUnmanaged(*Signature) = .empty,
+    signatures: std.StringArrayHashMapUnmanaged(*Signature) = .empty,
     /// Of the last thing looked up: `x` of `x.y` and `x[i]`, and that `i`.
     this: ?*const Node = null,
     index: ?*const Node = null,
@@ -281,7 +281,7 @@ pub const Resolver = struct {
     /// The one that is so.
     pub fn signature(r: *Resolver, params: []const Type, result: Type, this: ?Type, required: usize, rest: bool) Error!*Signature {
         const s = try r.a.create(Signature);
-        s.* = .{ .ref = undefined, .id = r.signatures.count(), .params = params, .result = result, .this = this, .required = required, .rest = rest };
+        s.* = .{ .ref = undefined, .id = @as(u32, @intCast(r.signatures.count())) + r.p().shift().signature, .params = params, .result = result, .this = this, .required = required, .rest = rest };
         const text = try s.text(r.a, false);
         const got = try r.signatures.getOrPut(r.a, text);
         if (got.found_existing) return got.value_ptr.*;
@@ -811,6 +811,8 @@ pub const Resolver = struct {
         } };
         if (!c.unmanaged()) {
             c.id = @intCast(r.managed.items.len);
+            // Those the runtime knows are the first, wherever.
+            if (c.id >= 4) c.id += r.p().shift().class;
             try r.managed.append(r.a, c);
         }
         try k.instances.put(r.a, key, c);

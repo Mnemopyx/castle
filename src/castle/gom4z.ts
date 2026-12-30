@@ -402,3 +402,119 @@ export class Transform3 {
 @multi @operator("*") function times(a: Transform3, b: Transform3): Transform3 { return a.mul(b); }
 @multi @operator("*") function times(a: Transform3, p: Point3): Point3 { return a.apply(p); }
 @multi @operator("*") function times(a: Transform3, d: Direction3): Direction3 { return a.turn(d); }
+
+// Type information: what gom4z's table says of a type, a program's own
+// `@reflect` classes and the host's alike. The host writes it, and programs
+// read it where it is, in a memory of its own that none can write
+// (`typeinfo.zig` in gom4z has its form).
+
+@builtin declare function typeNumber<T>(): u32;
+@builtin declare function typeCount(): u32;
+@builtin declare function typeLoad<T>(at: u32): T;
+
+const NONE: u32 = 0xffffffff;
+/** Where the entries are, and how long each is; a field too. */
+const ENTRIES: u32 = 24, ENTRY: u32 = 64, FIELD: u32 = 48;
+
+/** The text whose place and length are at `at`. */
+function typeText(at: u32): string {
+  const from = typeLoad<u32>(at), n = typeLoad<u32>(at + 4);
+  const bytes = new ArrayBuffer(n);
+  for (let i: u32 = 0; i < n; i++) store<u8>(changetype<usize>(bytes) + i, typeLoad<u8>(from + i));
+  return String.UTF8.decode(bytes);
+}
+function typeAt(id: u32): TypeInfo | null { return id == NONE ? null : TypeInfo.at(id); }
+/** One object for each type, so that `==` says whether two are the same. */
+const infos = new Map<u32, TypeInfo>();
+
+/** What is known of a class or interface marked `@reflect`. */
+export function typeInfo<T>(): TypeInfo { return TypeInfo.at(typeNumber<T>()); }
+
+/** A type of the program's or of its host's. */
+@final export class TypeInfo {
+  /** `id`: its number, which it keeps as long as the host runs. */
+  private constructor(readonly id: u32) {}
+  /** The one with that number. */
+  static at(id: u32): TypeInfo {
+    if (infos.has(id)) return infos.get(id);
+    if (id >= typeCount()) throw new RangeError("There is no such type.");
+    const t = new TypeInfo(id);
+    infos.set(id, t);
+    return t;
+  }
+  private get entry(): u32 { return ENTRIES + this.id * ENTRY; }
+
+  /** How many types there are: their numbers are those below it. */
+  static get count(): u32 { return typeCount(); }
+  /** The one whose `fullName` that is. */
+  static find(fullName: string): TypeInfo | null {
+    const n = typeCount(), size = <u32>String.UTF8.byteLength(fullName);
+    const bytes = String.UTF8.encode(fullName);
+    for (let id: u32 = 0; id < n; id++) {
+      const at = ENTRIES + id * ENTRY + 8;
+      // (A scope for names may be called the same.)
+      if (typeLoad<u32>(at + 4) != size || typeLoad<u32>(at + 8) == 13) continue;
+      const from = typeLoad<u32>(at);
+      let i: u32 = 0;
+      while (i < size && load<u8>(changetype<usize>(bytes) + i) == typeLoad<u8>(from + i)) i++;
+      if (i == size) return TypeInfo.at(id);
+    }
+    return null;
+  }
+
+  get name(): string { return typeText(this.entry); }
+  /** With where it is declared: "main/Plate". */
+  get fullName(): string { return typeText(this.entry + 8); }
+  /** "class", "interface", "float", "enum" … */
+  get kind(): string {
+    const k = typeLoad<u32>(this.entry + 16);
+    return k < <u32>KINDS.length ? unchecked(KINDS[k]) : "";
+  }
+  get isAbstract(): bool { return (typeLoad<u32>(this.entry + 20) & 2) != 0; }
+  /** The class it extends. */
+  get parent(): TypeInfo | null { return typeAt(typeLoad<u32>(this.entry + 24)); }
+  /** What a reference, an array or an optional is of. */
+  get child(): TypeInfo | null { return typeAt(typeLoad<u32>(this.entry + 28)); }
+  /** Whether it is `other` or extends it. */
+  isA(other: TypeInfo): bool {
+    for (let id = this.id; id != NONE; id = typeLoad<u32>(ENTRIES + id * ENTRY + 24)) if (id == other.id) return true;
+    return false;
+  }
+  /** Those it declares itself, an enum's values, an interface's functions. */
+  get fields(): FieldInfo[] {
+    const from = typeLoad<u32>(this.entry + 40), n = typeLoad<u32>(this.entry + 44);
+    const all = new Array<FieldInfo>();
+    for (let i: u32 = 0; i < n; i++) all.push(new FieldInfo(from + i * FIELD));
+    return all;
+  }
+  /** Of its own or of a class above it. */
+  field(name: string): FieldInfo | null {
+    for (let t: TypeInfo | null = this; t; t = t.parent) {
+      const all = t.fields;
+      for (let i = 0; i < all.length; i++) if (all[i].name == name) return all[i];
+    }
+    return null;
+  }
+  toString(): string { return this.name; }
+}
+const KINDS: StaticArray<string> = ["void", "bool", "int", "float", "enum", "struct", "union", "optional", "array", "pointer", "ref", "class", "interface", "namespace", "opaque", "fn", "function"];
+const ROLES: StaticArray<string> = ["", "state", "prop", "derived"];
+
+/** A field, or a value of an enum. */
+@final export class FieldInfo {
+  constructor(private at: u32) {}
+  get name(): string { return typeText(this.at); }
+  /** Its type; null where that has no information of its own. */
+  get type(): TypeInfo | null { return typeAt(typeLoad<u32>(this.at + 8)); }
+  /** From the object's start. */
+  get offset(): u32 { return typeLoad<u32>(this.at + 12); }
+  /** An enum's. */
+  get value(): i64 { return typeLoad<i64>(this.at + 16); }
+  /** Its type as it is written: "f64<mm>". */
+  get typeName(): string { return typeText(this.at + 24); }
+  /** Its unit's symbol, or "". */
+  get unit(): string { return typeText(this.at + 32); }
+  /** "state", "prop", "derived", or "". */
+  get rune(): string { return ROLES[typeLoad<u32>(this.at + 40)]; }
+  toString(): string { return this.name; }
+}

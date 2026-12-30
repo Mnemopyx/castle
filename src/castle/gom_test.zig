@@ -178,6 +178,32 @@ test "gom: objects in objects, classes above, text the collector leaves alone" {
     );
 }
 
+test "gom: the tag alone leaves fields where they are" {
+    const gpa = testing.allocator;
+    var out: Out = .init(gpa);
+    defer out.deinit();
+    var made = try castle.compile(gpa, start ++
+        \\@reflect class Dot { x: i32 = 3; y: f64 = 4; far(): f64 { return this.x + this.y; } }
+        \\@reflect export class Loud extends Dot { times: i32 = $prop(2); both: f64 = $derived(this.times * this.far()); }
+        \\@reflect export class Still extends Loud { z: i32 = 1; }
+        \\const d = new Dot(), l = new Loud();
+        \\l.x = 6;
+        \\console.log(`${offsetof<Dot>()} ${d.far()} ${l.both} ${new Still().z}`);
+    , .{});
+    defer made.deinit();
+    try made.tell(&out.writer);
+    try testing.expectEqual(@as(usize, 3), made.gom.classes.len);
+    // Its name, for those below it, and none of its fields.
+    try testing.expectEqualStrings("Dot", made.gom.classes[0].name);
+    try testing.expectEqual(@as(usize, 0), made.gom.classes[0].fields.len);
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, .{}, &out.writer)).?;
+    defer r.end();
+    const p = try r.gom.create(2);
+    try r.gom.set(p, r.gom.field(p, "times").?, "5");
+    try r.gom.show(p, r.gom.field(p, "both").?, &out.writer);
+    try testing.expectEqualStrings("16 7.0 20.0 1\n35", out.written());
+}
+
 test "gom: what stops a program" {
     const A = "@reflect class A { w: Length = $prop(mm(5), mm(1), mm(9)); n: i32 = $state(0); bad: i32 = $derived(broken(this)); loop: i32 = $derived(this.loop2); loop2: i32 = $derived(this.loop); zero: i32 = $derived(1 / this.n); }\nfunction broken(a: A): i32 { a.n = 5; return 1; }\nconst a = new A();";
     try says(A ++ "a.w = 10 * mm;", "Stopped: w: 10 mm is not in 1 mm to 9 mm\n");

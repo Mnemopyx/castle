@@ -7,13 +7,13 @@ const crossing = @import("crossing.zig");
 
 const Out = std.ArrayList(u8);
 
-fn uint(o: *Out, a: Allocator, v: usize) Allocator.Error!void {
+pub fn uint(o: *Out, a: Allocator, v: usize) Allocator.Error!void {
     var x = v;
     while (x >= 0x80) : (x >>= 7) try o.append(a, @as(u8, @truncate(x)) | 0x80);
     try o.append(a, @intCast(x));
 }
 
-fn int(o: *Out, a: Allocator, v: i64) Allocator.Error!void {
+pub fn int(o: *Out, a: Allocator, v: i64) Allocator.Error!void {
     var x = v;
     while (true) {
         const b: u8 = @as(u8, @truncate(@as(u64, @bitCast(x)))) & 0x7f;
@@ -53,6 +53,11 @@ const Writer = struct {
     types: ?*Types = null,
     /// Whether functions are called by number.
     indirect: bool = false,
+    /// The program's memory's number: 1 where there is type information,
+    /// which is imported and so is 0.
+    memory: u8 = 0,
+    /// Whether it loads any of that.
+    typed: bool = false,
     /// The labels around the code being written, outermost first (null: an
     /// `if`, which counts as one).
     labels: std.ArrayList(?ir.Label) = .empty,
@@ -90,6 +95,12 @@ const Writer = struct {
     /// The base address of a load or store.
     fn base(w: *Writer, at: ?*const ir.Expr) Error!void {
         if (at) |x| try w.expr(x) else try w.raw(&.{ 0x41, 0 });
+    }
+
+    /// How a load or store is aligned, and in what memory, by number.
+    fn place(w: *Writer, power: u8, memory: u8, offset: u32) Error!void {
+        try w.raw(if (memory == 0) &.{power} else &.{ power | 0x40, memory });
+        try uint(w.o, w.a, offset);
     }
 
     fn global(w: *const Writer, i: u32) usize {
@@ -146,38 +157,41 @@ const Writer = struct {
             },
             .load => |l| {
                 try w.base(l.at);
+                w.typed = w.typed or l.types;
                 const narrow: u8 = if (l.signed) 0 else 1;
-                if (l.bytes) |n| try w.raw(switch (l.type) {
-                    .i32 => &.{ @as(u8, if (n == 1) 0x2c else 0x2e) + narrow, 0 },
-                    .i64 => &.{ @as(u8, if (n == 1) 0x30 else if (n == 2) 0x32 else 0x34) + narrow, 0 },
+                const opcode: u8, const power: u8 = if (l.bytes) |n| .{ switch (l.type) {
+                    .i32 => @as(u8, if (n == 1) 0x2c else 0x2e) + narrow,
+                    .i64 => @as(u8, if (n == 1) 0x30 else if (n == 2) 0x32 else 0x34) + narrow,
                     else => unreachable,
-                }) else try w.raw(switch (l.type) {
-                    .i32 => &.{ 0x28, 2 },
-                    .i64 => &.{ 0x29, 3 },
-                    .f32 => &.{ 0x2a, 2 },
-                    .f64 => &.{ 0x2b, 3 },
-                });
-                try uint(w.o, w.a, l.offset);
+                }, 0 } else switch (l.type) {
+                    .i32 => .{ 0x28, 2 },
+                    .i64 => .{ 0x29, 3 },
+                    .f32 => .{ 0x2a, 2 },
+                    .f64 => .{ 0x2b, 3 },
+                };
+                try w.byte(opcode);
+                try w.place(power, if (l.types) 0 else w.memory, l.offset);
             },
             .load_byte => |l| {
                 try w.expr(l.at);
-                try w.raw(&.{ 0x2d, 0 });
-                try uint(w.o, w.a, l.offset);
+                try w.byte(0x2d);
+                try w.place(0, w.memory, l.offset);
             },
             .store => |s| {
                 try w.base(s.at);
                 try w.expr(s.x);
-                if (s.bytes) |n| try w.raw(switch (s.type) {
-                    .i32 => &.{ if (n == 1) 0x3a else 0x3b, 0 },
-                    .i64 => &.{ if (n == 1) 0x3c else if (n == 2) 0x3d else 0x3e, 0 },
+                const opcode: u8, const power: u8 = if (s.bytes) |n| .{ switch (s.type) {
+                    .i32 => if (n == 1) 0x3a else 0x3b,
+                    .i64 => if (n == 1) 0x3c else if (n == 2) 0x3d else 0x3e,
                     else => unreachable,
-                }) else try w.raw(switch (s.type) {
-                    .i32 => &.{ 0x36, 2 },
-                    .i64 => &.{ 0x37, 3 },
-                    .f32 => &.{ 0x38, 2 },
-                    .f64 => &.{ 0x39, 3 },
-                });
-                try uint(w.o, w.a, s.offset);
+                }, 0 } else switch (s.type) {
+                    .i32 => .{ 0x36, 2 },
+                    .i64 => .{ 0x37, 3 },
+                    .f32 => .{ 0x38, 2 },
+                    .f64 => .{ 0x39, 3 },
+                };
+                try w.byte(opcode);
+                try w.place(power, w.memory, s.offset);
             },
             .get_global => |g| if (w.placeOf(g)) |v|
                 try w.expr(&.{ .load = .{ .type = v.type, .at = null, .offset = v.at.? } })
@@ -271,14 +285,14 @@ const Writer = struct {
             .@"unreachable" => try w.byte(0x00),
             .grow => |x| {
                 try w.expr(x);
-                try w.raw(&.{ 0x40, 0 });
+                try w.raw(&.{ 0x40, w.memory });
             },
-            .pages => try w.raw(&.{ 0x3f, 0 }),
+            .pages => try w.raw(&.{ 0x3f, w.memory }),
             .copy, .fill => |b| {
                 try w.expr(b.at);
                 try w.expr(b.x);
                 try w.expr(b.n);
-                try w.raw(if (e.* == .copy) &.{ 0xfc, 10, 0, 0 } else &.{ 0xfc, 11, 0 });
+                try w.raw(if (e.* == .copy) &.{ 0xfc, 10, w.memory, w.memory } else &.{ 0xfc, 11, w.memory });
             },
         }
     }
@@ -354,21 +368,31 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
         n.* = next;
         next += 1;
     };
-    for (p.functions, codes) |f, *to| {
-        var b: Out = .empty;
-        var w: Writer = .{ .o = &b, .a = a, .imports = p.imports.len, .globals = globals, .variables = p.globals, .places = p.places, .types = &types };
-        try w.body(f.locals, f.result, f.code);
-        indirect = indirect or w.indirect;
-        to.* = b.items;
+    // Where one loads type information, that is the first memory and not
+    // the program's: all are written again.
+    var typed = false;
+    while (true) {
+        var found = false;
+        for (p.functions, codes) |f, *to| {
+            var b: Out = .empty;
+            var w: Writer = .{ .o = &b, .a = a, .imports = p.imports.len, .globals = globals, .variables = p.globals, .places = p.places, .types = &types, .memory = @intFromBool(typed) };
+            try w.body(f.locals, f.result, f.code);
+            indirect = indirect or w.indirect;
+            found = found or w.typed;
+            to.* = b.items;
+        }
+        if (found == typed) break;
+        typed = true;
     }
+    const memory = @intFromBool(typed);
     if (types.count() > 0) {
         try uint(&s, a, types.count());
         for (types.keys()) |t| try s.appendSlice(a, t);
         try section(&o, a, 1, s.items);
     }
-    if (p.imports.len + hosts > 0 or p.memory_from_host) {
+    if (p.imports.len + hosts > 0 or p.memory_from_host or typed) {
         s = .empty;
-        try uint(&s, a, p.imports.len + hosts + @intFromBool(p.memory_from_host));
+        try uint(&s, a, p.imports.len + hosts + @intFromBool(p.memory_from_host) + memory);
         for (p.imports, imported) |f, t| {
             try bytes(&s, a, f.from.module);
             try bytes(&s, a, f.from.name);
@@ -380,6 +404,11 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
             try bytes(&s, a, from.name);
             try s.appendSlice(a, &.{ 3, valType(g.type), @intFromBool(g.mutable) });
         };
+        if (typed) {
+            for (ir.Program.types_memory) |x| try bytes(&s, a, x);
+            try s.appendSlice(a, &.{ 2, 1 });
+            for (0..2) |_| try uint(&s, a, ir.Program.types_pages);
+        }
         if (p.memory_from_host) {
             for (ir.Program.host_memory) |x| try bytes(&s, a, x);
             try s.appendSlice(a, &.{ 2, 0 });
@@ -420,7 +449,7 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
     s = .empty;
     try uint(&s, a, p.exports.len + 1);
     try bytes(&s, a, "memory");
-    try s.appendSlice(a, &.{ 2, 0 });
+    try s.appendSlice(a, &.{ 2, memory });
     for (p.exports) |e| {
         try bytes(&s, a, e.name);
         try s.append(a, if (e.what == .global) 3 else 0);
@@ -458,20 +487,38 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
         s = .empty;
         try uint(&s, a, p.data.len);
         for (p.data) |d| {
-            try s.appendSlice(a, &.{ 0, 0x41 });
+            try s.appendSlice(a, if (typed) &.{ 2, 1, 0x41 } else &.{ 0, 0x41 });
             try int(&s, a, d.at);
             try s.append(a, 0x0b);
             try bytes(&s, a, d.bytes);
         }
         try section(&o, a, 11, s.items);
     }
-    if (p.units.len > 0) {
-        s = .empty;
-        try bytes(&s, a, crossing.section);
-        try s.appendSlice(a, p.units);
-        try section(&o, a, 0, s.items);
-    }
+    if (p.units.len > 0) try addCustom(&o, a, crossing.section, p.units);
     return o.items;
+}
+
+/// A section of its own at the end of a module.
+pub fn addCustom(o: *Out, a: Allocator, name: []const u8, holds: []const u8) Allocator.Error!void {
+    var s: Out = .empty;
+    defer s.deinit(a);
+    try bytes(&s, a, name);
+    try s.appendSlice(a, holds);
+    try section(o, a, 0, s.items);
+}
+
+/// What a module's custom section `name` holds.
+pub fn custom(module: []const u8, name: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, module, &header)) return null;
+    var r: std.Io.Reader = .fixed(module[header.len..]);
+    while (true) {
+        const id = r.takeByte() catch return null;
+        const all = r.take(r.takeLeb128(u32) catch return null) catch return null;
+        if (id != 0) continue;
+        var s: std.Io.Reader = .fixed(all);
+        const own = s.take(s.takeLeb128(u32) catch return null) catch return null;
+        if (std.mem.eql(u8, own, name)) return s.buffered();
+    }
 }
 
 fn typeIndex(types: *Types, a: Allocator, params: []const ir.Val, result: ?ir.Val) Allocator.Error!usize {

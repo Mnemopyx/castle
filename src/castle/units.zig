@@ -37,6 +37,8 @@ pub const Base = struct {
     dim: Dim,
     /// Where the program declares it.
     file: ?*program.File = null,
+    /// Its declaration, gom4z's too.
+    element: ?*const Element = null,
 };
 
 pub const Unit = struct {
@@ -212,7 +214,7 @@ pub fn declared(r: *Resolver, e: *Element) Error!?Type {
             try p.report(e.file, .unit_with_offset, e.node.?.range, &.{e.name});
             return null;
         }
-        alias.type = try based(r, .{ .name = e.name, .key = d.symbol, .symbol = d.symbol, .size = d.factor, .dim = d.dim });
+        alias.type = try based(r, .{ .name = e.name, .key = d.symbol, .symbol = d.symbol, .size = d.factor, .dim = d.dim, .element = e });
         return alias.type;
     };
     const worth = try worthOf(r, i, e.parent.?) orelse return null;
@@ -221,7 +223,7 @@ pub fn declared(r: *Resolver, e: *Element) Error!?Type {
         try p.report(e.file, .unit_not_known, i.range, &.{});
         return null;
     }
-    alias.type = try based(r, .{ .name = e.name, .key = try e.internalName(r.a), .symbol = null, .size = size, .dim = worth.unit.asUnit().?.dim(), .file = e.file });
+    alias.type = try based(r, .{ .name = e.name, .key = try e.internalName(r.a), .symbol = null, .size = size, .dim = worth.unit.asUnit().?.dim(), .file = e.file, .element = e });
     return alias.type;
 }
 
