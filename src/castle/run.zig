@@ -2,8 +2,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const c = @import("wamr");
-const wamr = @import("wamr.zig");
+const wasmtime = @import("wasmtime.zig");
+const Linker = wasmtime.Linker;
+const Store = wasmtime.Store;
 const env = @import("env.zig");
 const castle = @import("castle");
 const gom_host = @import("gom_host.zig");
@@ -13,19 +14,22 @@ const Writer = std.Io.Writer;
 
 pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
 
-/// WAMR's own, beside the one in memory.
-const stack = 4 * 1024 * 1024;
+/// What the caller has for a program, beside asc's `env` (`env.zig`) and
+/// "gom" (`gom_host.zig`).
+pub const Options = struct {
+    /// Its functions, which the program imports.
+    natives: []const wasmtime.Natives = &.{},
+    /// By which those the program imports are checked: it is not run where
+    /// they differ in a unit.
+    given: []const calls.Given = &.{},
+};
 
 /// A program that has run its statements, and whose functions and classes
-/// marked `@reflect` are there to be used until it is ended. Beside asc's `env`
-/// (`env.zig`) and "gom" (`gom_host.zig`) it has the functions that the
-/// caller has registered with WAMR (`start` first).
+/// marked `@reflect` are there to be used until it is ended.
 pub const Running = struct {
     gpa: Allocator,
-    bytes: []u8,
-    module: c.wasm_module_t = null,
-    inst: c.wasm_module_inst_t = null,
-    env: c.wasm_exec_env_t = null,
+    linker: ?*Linker = null,
+    store: ?*Store = null,
     call: env.Call,
     outer: *env.Call,
     world: gom_host.World = undefined,
@@ -40,21 +44,11 @@ pub const Running = struct {
 
     /// Runs what `compile` made, writing to `out`; null: it stopped, and
     /// why is told there.
-    pub fn start(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, out: *Writer) Error!?*Running {
-        return startWith(gpa, io, wasm, of, &.{}, out);
-    }
-
-    /// `given`: the caller's functions, by which those the program imports
-    /// are checked: it is not run where they differ in a unit.
-    pub fn startWith(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, given: []const calls.Given, out: *Writer) Error!?*Running {
-        if (!wamr.start()) return error.NoEngine;
-        if (!env.register() or !gom_host.register()) return error.NoEngine;
+    pub fn start(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, options: Options, out: *Writer) Error!?*Running {
         const r = try gpa.create(Running);
-        // WAMR keeps the bytes, and writes in them.
-        r.* = .{ .gpa = gpa, .bytes = &.{}, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current, .arena = .init(gpa) };
+        r.* = .{ .gpa = gpa, .call = .{ .io = io, .out = out }, .outer = env.current, .outer_gom = gom_host.current, .arena = .init(gpa) };
         env.current = &r.call;
         errdefer r.end();
-        r.bytes = try gpa.dupe(u8, wasm);
         r.world.init(gpa);
         r.gom.init(gpa, &r.world.cx, of) catch |e| {
             r.world.deinit();
@@ -62,35 +56,39 @@ pub const Running = struct {
         };
         r.made = true;
         gom_host.current = &r.gom;
-        var why: [160]u8 = undefined;
-        r.module = c.wasm_runtime_load(r.bytes.ptr, @intCast(r.bytes.len), &why, why.len) orelse {
-            try out.print("Not run: {s}\n", .{std.mem.sliceTo(&why, 0)});
-            r.end();
-            return null;
-        };
-        r.types = calls.Types.of(r.arena.allocator(), r.module) catch |e| {
+        r.linker = try .init(gpa, .fast, &.{ env.natives, gom_host.natives });
+        for (options.natives) |n| try r.linker.?.add(n);
+        r.types = calls.Types.of(r.arena.allocator(), wasm) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             try out.print("Not run: its functions' units are not known ({t})\n", .{e});
             r.end();
             return null;
         };
-        if (r.types.refused(given)) |x| {
+        if (r.types.refused(options.given)) |x| {
             try out.print("Not run: it takes {s}.{s} to be {f}, and it is {f}\n", .{ x.wanted.module, x.wanted.name, x.wanted.signature, x.given });
             r.end();
             return null;
         }
+        var why: wasmtime.Why = .{};
+        const module = wasmtime.Module.load(wasm, .fast, &why) orelse {
+            try out.print("Not run: {s}\n", .{why.told()});
+            r.end();
+            return null;
+        };
+        defer module.deinit();
+        const x: *Store = try .init(gpa, r.linker.?);
+        r.store = x;
+        r.gom.store = x;
         // The statements are the module's start: an instance has run them.
         r.world.cx.txns.begin();
-        r.inst = c.wasm_runtime_instantiate(r.module, stack, 0, &why, why.len);
+        const fine = x.instantiate(module);
         r.world.cx.txns.end();
         if (r.call.failed) return error.WriteFailed;
-        if (r.inst == null) {
-            if (!r.call.aborted) try env.stopped(std.mem.sliceTo(&why, 0), out);
+        if (!fine) {
+            if (!r.call.aborted) try env.stopped(x.why(), out);
             r.end();
             return null;
         }
-        r.env = c.wasm_runtime_create_exec_env(r.inst, stack) orelse return error.NoEngine;
-        r.gom.env = r.env;
         return r;
     }
 
@@ -107,16 +105,15 @@ pub const Running = struct {
 
     /// What its memory holds at `address`; null: that is outside it.
     pub fn word(r: *Running, address: u32) ?u32 {
-        if (!c.wasm_runtime_validate_app_addr(r.inst, address, 4)) return null;
-        const at: *align(1) const u32 = @ptrCast(c.wasm_runtime_addr_app_to_native(r.inst, address) orelse return null);
-        return at.*;
+        return std.mem.readInt(u32, (r.store.?.at(address, 4) orelse return null)[0..4], .little);
     }
 
     /// Tells why a call into the program did not end, and lets it go on.
     pub fn stopped(r: *Running) Writer.Error!void {
-        if (c.wasm_runtime_get_exception(r.inst)) |why| if (!r.call.aborted) try env.stopped(std.mem.span(why), r.call.out);
+        const x = r.store.?;
+        if (x.why().len > 0 and !r.call.aborted) try env.stopped(x.why(), r.call.out);
         r.call.aborted = false;
-        c.wasm_runtime_clear_exception(r.inst);
+        x.clear();
     }
 
     pub fn end(r: *Running) void {
@@ -124,24 +121,19 @@ pub const Running = struct {
             r.gom.deinit();
             r.world.deinit();
         }
-        if (r.env != null) c.wasm_runtime_destroy_exec_env(r.env);
-        if (r.inst != null) c.wasm_runtime_deinstantiate(r.inst);
-        if (r.module != null) c.wasm_runtime_unload(r.module);
+        if (r.store) |x| x.deinit();
+        if (r.linker) |l| l.deinit();
         r.arena.deinit();
-        r.gpa.free(r.bytes);
         env.current = r.outer;
         gom_host.current = r.outer_gom;
-        gom_host.unregister();
-        env.unregister();
-        c.wasm_runtime_destroy();
         r.gpa.destroy(r);
     }
 };
 
 /// Runs the statements of a module `compile` made, which write to `out`.
 /// Whether they all did; if not, why is told there.
-pub fn run(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, out: *Writer) Error!bool {
-    const r = try Running.start(gpa, io, wasm, of, out) orelse return false;
+pub fn run(gpa: Allocator, io: std.Io, wasm: []const u8, of: castle.Description, options: Options, out: *Writer) Error!bool {
+    const r = try Running.start(gpa, io, wasm, of, options, out) orelse return false;
     r.end();
     return true;
 }
@@ -157,7 +149,7 @@ test run {
         defer made.deinit();
         var out: Writer.Allocating = .init(gpa);
         defer out.deinit();
-        const fine = try run(gpa, std.testing.io, made.wasm.?, made.gom, &out.writer);
+        const fine = try run(gpa, std.testing.io, made.wasm.?, made.gom, .{}, &out.writer);
         try std.testing.expectEqualStrings(t[2], out.written());
         try std.testing.expectEqual(t[1], fine);
     }

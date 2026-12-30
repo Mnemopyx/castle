@@ -1,5 +1,5 @@
 //! `castle-compile`: `castle <file.ts> -o <file.wasm>` without the prompt,
-//! so without WAMR: for a build that has AssemblyScript to compile.
+//! so without Wasmtime: for a build that has AssemblyScript to compile.
 
 const std = @import("std");
 const files = @import("files.zig");

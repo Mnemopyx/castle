@@ -12,19 +12,32 @@
             .url = "git+https://github.com/Mnemopyx/gom4z#d88293ca0861e25b77d7f2b12ad622afb592c971",
             .hash = "gom4z-0.1.0-EMBLUU6xDgCRyJxLpVPPCQgOW5XVlHhzxRAPYmfooWc6",
         },
-        // WAMR 2.4.6 (WebAssembly Micro Runtime, Bytecode Alliance; tag
-        // WAMR-2.4.6, Apache-2.0 WITH LLVM-exception): runs the Wasm. Built
-        // by build.zig (wamrModule), not by its CMake.
-        .wamr = .{
-            .url = "git+https://github.com/bytecodealliance/wasm-micro-runtime#0fa421193212b3fb45c7f59ec53662cc2851fcc7",
-            .hash = "N-V-__8AAL6yOAHgd4ozFjDWBFGTmgDS4J3wMZ5u7ZKVyruM",
+        // Wasmtime 52.0.1 (Bytecode Alliance, Apache-2.0 WITH
+        // LLVM-exception): runs the Wasm. Its released C API, a package per
+        // target, fetched only when the target's is asked for.
+        .wasmtime_x86_64_linux = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux-c-api.tar.xz",
+            .hash = "N-V-__8AAOuQRAYlCyHGHUmsKMKOn5MDGP-XcYPHqzKxRK35",
             .lazy = true,
         },
-        // AsmJit, the commit WAMR 2.4.6's Fast JIT pins (Zlib licence):
-        // its x86-64 code generator.
-        .asmjit = .{
-            .url = "git+https://github.com/asmjit/asmjit#c1019f1642a588107148f64ba54584b0ae3ec8d1",
-            .hash = "N-V-__8AAHR2aQCakpo6N222H6ntR9XyQj8YwIN6t61hrkqK",
+        .wasmtime_aarch64_linux = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-aarch64-linux-c-api.tar.xz",
+            .hash = "N-V-__8AALeQgwVLyN_OSCbh0BDm2OCBPJOHLNf7b-5BFqeh",
+            .lazy = true,
+        },
+        .wasmtime_x86_64_windows = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-mingw-c-api.zip",
+            .hash = "N-V-__8AAM3RvgaqQ4H4z4WezsiBKkI2yZpf8SPvoD7txEpv",
+            .lazy = true,
+        },
+        .wasmtime_x86_64_macos = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-macos-c-api.tar.xz",
+            .hash = "N-V-__8AAK8CNwRi4mFvEDlNGnLA6pkW8j4xtpK1tHBHKMFw",
+            .lazy = true,
+        },
+        .wasmtime_aarch64_macos = .{
+            .url = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-aarch64-macos-c-api.tar.xz",
+            .hash = "N-V-__8AABf51wNHMjww75VJCsFBRUCLq4TY-3gR6bpRnEKB",
             .lazy = true,
         },
     },

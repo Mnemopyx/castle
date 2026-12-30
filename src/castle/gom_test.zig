@@ -218,7 +218,7 @@ test "gom: set and read from outside" {
     , .{});
     defer made.deinit();
     try made.tell(&out.writer);
-    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, &out.writer)).?;
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, .{}, &out.writer)).?;
     defer r.end();
     const g = &r.gom;
     const p = try g.create(0);
@@ -255,7 +255,7 @@ test "gom: goes on after a value that could not be worked out" {
     , .{});
     defer made.deinit();
     try made.tell(&out.writer);
-    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, &out.writer)).?;
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, .{}, &out.writer)).?;
     defer r.end();
     const g = &r.gom;
     const p = try g.create(0);
@@ -340,7 +340,7 @@ test "transforms: as fields, gom4z's own values" {
     try testing.expect(made.wasm != null);
     var out: Out = .init(gpa);
     defer out.deinit();
-    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, &out.writer)).?;
+    const r = (try Running.start(gpa, testing.io, made.wasm.?, made.gom, .{}, &out.writer)).?;
     defer r.end();
     const g = &r.gom;
     const tile = try g.create(0);

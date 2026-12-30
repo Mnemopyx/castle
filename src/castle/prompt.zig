@@ -1,19 +1,20 @@
 //! AssemblyScript a line at a time: each statement compiled (`Session`) and
-//! run by WAMR when its last line is there, its value and what it says to
+//! run by Wasmtime when its last line is there, its value and what it says to
 //! the host written as text.
 //!
 //!     var p: Prompt = try .init(gpa, io, .{});
 //!     defer p.deinit();
 //!     const more = try p.line("let x = 2;\n", out); // it wants more lines
 //!
-//! One thread's: WAMR runs on the one that calls.
+//! One thread's at a time.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const c = @import("wamr");
 const as = @import("assemblyscript");
 const castle = @import("castle");
-const wamr = @import("wamr.zig");
+const wasmtime = @import("wasmtime.zig");
+const Linker = wasmtime.Linker;
+const Store = wasmtime.Store;
 const env = @import("env.zig");
 const Session = castle.Session;
 const Writer = std.Io.Writer;
@@ -23,48 +24,28 @@ pub const Prompt = struct {
     io: std.Io,
     session: Session,
     lines: as.Lines,
-    /// The module whose memory all statements share.
-    base: Loaded,
-    /// WAMR's stack and the like, which goes from statement to statement.
-    env: c.wasm_exec_env_t,
+    linker: *Linker,
+    /// Whose memory all statements share. Each is an instance there, some
+    /// KB that stay until it goes.
+    store: *Store,
 
     pub const Error = Allocator.Error || Writer.Error || error{NoEngine};
 
-    const Loaded = struct {
-        bytes: []u8,
-        module: c.wasm_module_t = null,
-        inst: c.wasm_module_inst_t = null,
-
-        fn drop(l: *const Loaded, gpa: Allocator, shares: bool) void {
-            if (l.inst != null) wasm_runtime_deinstantiate_internal(l.inst, shares);
-            if (l.module != null) c.wasm_runtime_unload(l.module);
-            gpa.free(l.bytes);
-        }
-    };
-
-    /// WAMR's own, beside the one in memory.
-    const stack = 4 * 1024 * 1024;
-
     pub fn init(gpa: Allocator, io: std.Io, options: Session.Options) Error!Prompt {
-        if (!wamr.start()) return error.NoEngine;
-        errdefer c.wasm_runtime_destroy();
-        if (!env.register()) return error.NoEngine;
-        errdefer env.unregister();
-        var why: [160]u8 = undefined;
-        const base = try load(gpa, &Session.memory, null, null, &why) orelse return error.NoEngine;
-        errdefer base.drop(gpa, false);
-        const exec = c.wasm_runtime_create_exec_env(base.inst, stack) orelse return error.NoEngine;
-        errdefer c.wasm_runtime_destroy_exec_env(exec);
-        return .{ .gpa = gpa, .io = io, .session = try .init(gpa, options), .lines = .init(gpa, .{}), .base = base, .env = exec };
+        // A statement runs once, as a rule: that it is compiled soon counts.
+        const linker: *Linker = try .init(gpa, .quick, &.{env.natives});
+        errdefer linker.deinit();
+        const store: *Store = try .init(gpa, linker);
+        errdefer store.deinit();
+        try store.provide(Session.memory[0], Session.memory[1], Session.heap >> 16);
+        return .{ .gpa = gpa, .io = io, .session = try .init(gpa, options), .lines = .init(gpa, .{}), .linker = linker, .store = store };
     }
 
     pub fn deinit(p: *Prompt) void {
-        c.wasm_runtime_destroy_exec_env(p.env);
-        p.base.drop(p.gpa, false);
+        p.store.deinit();
+        p.linker.deinit();
         p.session.deinit();
         p.lines.deinit();
-        env.unregister();
-        c.wasm_runtime_destroy();
     }
 
     /// Runs each statement that `text`, one line or several, completes.
@@ -104,7 +85,6 @@ pub const Prompt = struct {
 
     /// One statement, or several as one; whether all went well.
     pub fn run(p: *Prompt, text: []const u8, out: *Writer) Error!bool {
-        if (!wamr.enter()) return error.NoEngine;
         const module = switch (try p.session.add(text)) {
             .module => |m| m,
             .problems => |all| {
@@ -112,51 +92,32 @@ pub const Prompt = struct {
                 return false;
             },
         };
-        var why: [160]u8 = undefined;
-        const l = try load(p.gpa, module.wasm, p.base.inst, p.env, &why) orelse {
-            try p.session.stopped();
-            try out.print("Not run: {s}\n", .{std.mem.sliceTo(&why, 0)});
-            return false;
-        };
-        defer l.drop(p.gpa, true);
-        const memory = env.memory(p.base.inst);
+        const memory = p.store.memory();
         for (module.data) |d| @memcpy(memory[d.at..][0..d.bytes.len], d.bytes);
-        c.wasm_runtime_set_module_inst(p.env, l.inst);
-        defer c.wasm_runtime_set_module_inst(p.env, p.base.inst);
-
         var call: env.Call = .{ .io = p.io, .out = out };
         const outer = env.current;
         env.current = &call;
         defer env.current = outer;
-        const f = c.wasm_runtime_lookup_function(l.inst, "run").?;
-        const fine = c.wasm_runtime_call_wasm(p.env, f, 0, null);
+        var why: wasmtime.Why = .{};
+        const loaded = wasmtime.Module.load(module.wasm, .quick, &why) orelse {
+            try p.session.stopped();
+            try out.print("Not run: {s}\n", .{why.told()});
+            return false;
+        };
+        defer loaded.deinit();
+        const x = p.store;
+        const fine = x.instantiate(loaded) and x.call(x.function("run", "()").?, &.{});
         if (call.failed) return error.WriteFailed;
         if (!fine) {
-            // Else the next statement, on the same environment, would stop too.
-            defer c.wasm_runtime_clear_exception(l.inst);
             try p.session.stopped();
-            if (!call.aborted) {
-                const said = c.wasm_runtime_get_exception(l.inst);
-                try env.stopped(if (said == null) "" else std.mem.span(@as([*:0]const u8, @ptrCast(said))), out);
-            }
+            if (!call.aborted) try env.stopped(x.why(), out);
             return false;
         }
         if (module.value) {
-            try p.session.show(env.memory(p.base.inst), out);
+            try p.session.show(p.store.memory(), out);
             try out.writeByte('\n');
         }
         return true;
-    }
-
-    /// `parent`: whose memory it shares, `exec` its; null: it has its own.
-    fn load(gpa: Allocator, wasm: []const u8, parent: c.wasm_module_inst_t, exec: c.wasm_exec_env_t, why: *[160]u8) Allocator.Error!?Loaded {
-        // WAMR keeps the bytes, and writes in them.
-        var l: Loaded = .{ .bytes = try gpa.dupe(u8, wasm) };
-        l.module = c.wasm_runtime_load(l.bytes.ptr, @intCast(l.bytes.len), why, why.len);
-        if (l.module != null) l.inst = wasm_runtime_instantiate_internal(l.module, parent, exec, stack, 0, 0, why, why.len);
-        if (l.inst != null) return l;
-        l.drop(gpa, parent != null);
-        return null;
     }
 
     /// A problem, under the line it is in.
@@ -181,8 +142,3 @@ pub const Prompt = struct {
     }
 };
 
-// WAMR's own (wasm_runtime_common.h, 2.4.6), not in its API: how it makes
-// an instance for another thread, which shares its parent's memory. To be
-// looked at again when WAMR's version changes.
-extern fn wasm_runtime_instantiate_internal(module: c.wasm_module_t, parent: c.wasm_module_inst_t, env: c.wasm_exec_env_t, stack_size: u32, heap_size: u32, max_pages: u32, why: [*]u8, why_len: u32) c.wasm_module_inst_t;
-extern fn wasm_runtime_deinstantiate_internal(inst: c.wasm_module_inst_t, shares: bool) void;

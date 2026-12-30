@@ -13,7 +13,7 @@ pub fn says(source: []const u8, expected: []const u8) !void {
         var made = try castle.compile(testing.allocator, source, .{ .optimize = optimize });
         defer made.deinit();
         try made.tell(&out.writer);
-        if (made.wasm) |w| if (try Running.start(testing.allocator, testing.io, w, made.gom, &out.writer)) |r| r.end();
+        if (made.wasm) |w| if (try Running.start(testing.allocator, testing.io, w, made.gom, .{}, &out.writer)) |r| r.end();
         try testing.expectEqualStrings(expected, out.written());
     }
 }

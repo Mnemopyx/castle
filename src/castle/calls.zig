@@ -9,7 +9,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const c = @import("wamr");
+const wasmtime = @import("wasmtime.zig");
 const castle = @import("castle");
 const gom4z = @import("gom4z");
 const units = gom4z.units;
@@ -42,13 +42,6 @@ pub const Value = struct {
     }
     fn typeOf(comptime T: type) Type {
         return if (@hasField(Type, @typeName(T))) @field(Type, @typeName(T)) else @compileError(@typeName(T) ++ " is no number of a script's");
-    }
-    fn slots(v: Value) usize {
-        return switch (v.type) {
-            .void => 0,
-            .i64, .u64, .f64 => 2,
-            else => 1,
-        };
     }
     /// The same number, in the same unit.
     fn same(x: Value, y: Value) bool {
@@ -103,7 +96,7 @@ pub const Signature = struct {
     }
 };
 
-/// A function of the host's, as it is registered with WAMR.
+/// A function of the host's, as it is.
 pub const Given = struct { module: []const u8, name: []const u8, signature: Signature };
 
 /// What a module says of its functions.
@@ -116,11 +109,9 @@ pub const Types = struct {
     pub const Import = struct { module: []const u8, name: []const u8, signature: Signature };
     pub const ReadError = Allocator.Error || units.Error || error{BadModule};
 
-    /// Those of a loaded module; none where it says nothing.
-    pub fn of(a: Allocator, module: c.wasm_module_t) ReadError!Types {
-        var n: u32 = 0;
-        const p: [*]const u8 = @ptrCast(c.wasm_runtime_get_custom_section(module, castle.types_section, &n) orelse return .{});
-        return read(a, p[0..n]);
+    /// Those of a module; none where it says nothing.
+    pub fn of(a: Allocator, wasm: []const u8) ReadError!Types {
+        return read(a, wasmtime.section(wasm, castle.types_section) orelse return .{});
     }
 
     pub fn read(a: Allocator, text: []const u8) ReadError!Types {
@@ -249,51 +240,46 @@ pub const How = enum {
 /// A program's function, found by name while the host runs.
 pub const Function = struct {
     r: *Running,
-    f: c.wasm_function_inst_t,
+    f: wasmtime.Function,
     signature: Signature,
     /// Told how many arguments there are, where some may be left out.
-    count: c.wasm_function_inst_t = null,
+    count: ?wasmtime.Function = null,
 
     pub fn call(f: *const Function, args: []const Quantity, how: How) Error!Quantity {
         const s = f.signature;
         if (args.len > s.params.len or args.len < s.params.len and !s.params[args.len].optional) return error.WrongCount;
-        var slots: [2 * most]u32 = @splat(0);
-        var n: usize = 0;
-        for (s.params, 0..) |p, i| {
-            if (i < args.len) {
-                const q = args[i];
-                if (p.many or p.type == .object) return error.NotANumber;
-                const v = if (q.unit == p.unit) q.v else if (how == .convert) try q.in(p.unit) else return error.WrongUnit;
-                switch (p.type) {
-                    .void, .object => unreachable,
-                    .bool => slots[n] = @intFromBool(v != 0),
-                    inline else => |t| put(slots[n..], (try units.Number(Zig(t), "").from(.of(v, .one))).v),
-                }
-            }
-            n += p.slots();
+        var slots: [most]u64 = @splat(0);
+        for (args, s.params[0..args.len], slots[0..args.len]) |q, p, *slot| {
+            if (p.many or p.type == .object) return error.NotANumber;
+            const v = if (q.unit == p.unit) q.v else if (how == .convert) try q.in(p.unit) else return error.WrongUnit;
+            slot.* = switch (p.type) {
+                .void, .object => unreachable,
+                .bool => @intFromBool(v != 0),
+                inline else => |t| slotOf((try units.Number(Zig(t), "").from(.of(v, .one))).v),
+            };
         }
         if (s.result.many or s.result.type == .object) return error.NotANumber;
-        try f.run(slots[0..@max(n, 2)], n, args.len);
+        try f.run(slots[0..@max(s.params.len, 1)], args.len);
         return .of(switch (s.result.type) {
             .void => 0,
             .object => unreachable,
             .bool => @floatFromInt(@intFromBool(slots[0] != 0)),
             inline else => |t| number: {
-                const v = get(Zig(t), &slots);
+                const v = get(Zig(t), slots[0]);
                 break :number if (@typeInfo(Zig(t)) == .float) v else @floatFromInt(v);
             },
         }, s.result.unit);
     }
 
-    fn run(f: *const Function, slots: []u32, n: usize, args: usize) error{Stopped}!void {
+    fn run(f: *const Function, slots: []u64, args: usize) error{Stopped}!void {
         const r = f.r;
         r.world.cx.txns.begin();
         defer r.world.cx.txns.end();
         if (f.count) |count| {
-            var told = [_]u32{@intCast(args)};
-            if (!c.wasm_runtime_call_wasm(r.env, count, 1, &told)) return error.Stopped;
+            var told = [_]u64{args};
+            if (!r.store.?.call(count, &told)) return error.Stopped;
         }
-        if (!c.wasm_runtime_call_wasm(r.env, f.f, @intCast(n), slots.ptr)) return error.Stopped;
+        if (!r.store.?.call(f.f, slots)) return error.Stopped;
     }
 };
 
@@ -308,17 +294,15 @@ pub fn Typed(comptime F: type) type {
         /// `args`: a tuple.
         pub fn call(t: *const @This(), args: anytype) error{Stopped}!Result {
             comptime std.debug.assert(args.len == of.param_types.len and args.len <= most);
-            var slots: [@max(2, 2 * of.param_types.len)]u32 = @splat(0);
-            var n: usize = 0;
+            var slots: [@max(1, of.param_types.len)]u64 = @splat(0);
             inline for (of.param_types, 0..) |P, i| {
                 const x: P.? = args[i];
                 const v = if (@typeInfo(P.?) == .@"struct") x.v else x;
-                put(slots[n..], v);
-                n += if (@sizeOf(P.?) == 8) 2 else 1;
+                slots[i] = slotOf(@as(if (@typeInfo(P.?) == .@"struct") P.?.Plain else P.?, v));
             }
-            try t.f.run(&slots, n, args.len);
+            try t.f.run(&slots, args.len);
             if (Result == void) return;
-            return if (@typeInfo(Result) == .@"struct") .of(get(Result.Plain, &slots)) else get(Result, &slots);
+            return if (@typeInfo(Result) == .@"struct") .of(get(Result.Plain, slots[0])) else get(Result, slots[0]);
         }
     };
 }
@@ -340,63 +324,53 @@ fn Zig(comptime t: Value.Type) type {
     };
 }
 
-fn put(slots: []u32, v: anytype) void {
+fn slotOf(v: anytype) u64 {
     const T = @TypeOf(v);
-    switch (@typeInfo(T)) {
-        .bool => slots[0] = @intFromBool(v),
-        .float => if (T == f64) {
-            slots[0..2].* = @bitCast(v);
-        } else {
-            slots[0] = @bitCast(v);
-        },
+    return switch (@typeInfo(T)) {
+        .bool => @intFromBool(v),
+        .float => if (T == f64) @bitCast(v) else @as(u32, @bitCast(v)),
         // Wasm's smaller numbers are i32, as their sign has it.
-        .int => |i| if (i.bits == 64) {
-            slots[0..2].* = @bitCast(v);
-        } else {
-            slots[0] = if (i.signedness == .signed) @bitCast(@as(i32, v)) else v;
-        },
+        .int => |i| if (i.bits == 64) @bitCast(v) else if (i.signedness == .signed) @as(u32, @bitCast(@as(i32, v))) else v,
         else => comptime unreachable,
-    }
+    };
 }
 
-fn get(comptime T: type, slots: []const u32) T {
+fn get(comptime T: type, slot: u64) T {
+    const low: u32 = @truncate(slot);
     return switch (@typeInfo(T)) {
-        .bool => slots[0] != 0,
-        .float => if (T == f64) @bitCast(slots[0..2].*) else @bitCast(slots[0]),
-        .int => |i| if (i.bits == 64) @bitCast(slots[0..2].*) else @truncate(if (i.signedness == .signed) @as(i32, @bitCast(slots[0])) else slots[0]),
+        .bool => low != 0,
+        .float => if (T == f64) @bitCast(slot) else @bitCast(low),
+        .int => |i| if (i.bits == 64) @bitCast(slot) else @truncate(if (i.signedness == .signed) @as(i32, @bitCast(low)) else low),
         else => comptime unreachable,
     };
 }
 
 /// What Wasm says of a function that the module says nothing of.
-fn unsaid(a: Allocator, inst: c.wasm_module_inst_t, f: c.wasm_function_inst_t) (Allocator.Error || error{WrongSignature})!Signature {
-    const n = c.wasm_func_get_param_count(f, inst);
-    var kinds: [most]c.wasm_valkind_t = undefined;
-    if (n > most or c.wasm_func_get_result_count(f, inst) > 1) return error.WrongSignature;
-    c.wasm_func_get_param_types(f, inst, &kinds);
-    const params = try a.alloc(Value, n);
-    for (params, kinds[0..n]) |*p, k| p.* = try ofKind(k);
-    if (c.wasm_func_get_result_count(f, inst) == 0) return .{ .params = params, .result = .{ .type = .void } };
-    c.wasm_func_get_result_types(f, inst, &kinds);
-    return .{ .params = params, .result = try ofKind(kinds[0]) };
+fn unsaid(a: Allocator, x: *const wasmtime.Store, f: wasmtime.Function) (Allocator.Error || error{WrongSignature})!Signature {
+    var buf: [2 * wasmtime.most + 2]u8 = undefined;
+    const s = x.signatureOf(f, &buf) orelse return error.WrongSignature;
+    const close = std.mem.indexOfScalar(u8, s, ')').?;
+    const params = try a.alloc(Value, close - 1);
+    for (params, s[1..close]) |*p, k| p.* = ofKind(k);
+    if (s.len > close + 2) return error.WrongSignature;
+    return .{ .params = params, .result = if (s.len == close + 1) .{ .type = .void } else ofKind(s[close + 1]) };
 }
-fn ofKind(k: c.wasm_valkind_t) error{WrongSignature}!Value {
+fn ofKind(k: u8) Value {
     return .{ .type = switch (k) {
-        c.WASM_I32 => .i32,
-        c.WASM_I64 => .i64,
-        c.WASM_F32 => .f32,
-        c.WASM_F64 => .f64,
-        else => return error.WrongSignature,
+        'i' => .i32,
+        'I' => .i64,
+        'f' => .f32,
+        'F' => .f64,
+        else => unreachable,
     } };
 }
 
 fn named(r: *Running, name: []const u8) Error!Function {
-    const a = r.arena.allocator();
-    const z = try a.dupeSentinel(u8, name, 0);
-    const f = c.wasm_runtime_lookup_function(r.inst, z) orelse return error.NoSuchFunction;
-    const s = r.types.exports.get(name) orelse try unsaid(a, r.inst, f);
+    const x = r.store.?;
+    const f = x.function(name, null) orelse return error.NoSuchFunction;
+    const s = r.types.exports.get(name) orelse try unsaid(r.arena.allocator(), x, f);
     if (s.params.len > most) return error.WrongSignature;
-    return .{ .r = r, .f = f, .signature = s, .count = c.wasm_runtime_lookup_function(r.inst, "__setArgumentsLength") };
+    return .{ .r = r, .f = f, .signature = s, .count = x.function("__setArgumentsLength", "(i)") };
 }
 
 /// See `Running.function`.

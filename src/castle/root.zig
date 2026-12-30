@@ -16,7 +16,7 @@
 
 const ir = @import("ir.zig");
 /// What the Wasm calls outside itself: an engine's to import
-/// (`wamr.zig`: WAMR).
+/// (`runner.zig`).
 pub const Import = ir.Import;
 pub const tree = @import("tree.zig");
 pub const Tree = tree.Tree;

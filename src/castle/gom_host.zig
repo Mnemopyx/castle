@@ -8,7 +8,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const c = @import("wamr");
+const wasmtime = @import("wasmtime.zig");
+const Store = wasmtime.Store;
 pub const gom4z = @import("gom4z");
 const castle = @import("castle");
 const calls = @import("calls.zig");
@@ -61,7 +62,7 @@ pub const Gom = struct {
     /// each holds.
     pins: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     held: std.AutoHashMapUnmanaged(struct { usize, u32 }, u32) = .empty,
-    env: c.wasm_exec_env_t = null,
+    store: ?*Store = null,
     deriving: ?*Deriving = null,
     /// The next value written is a limit of this field's.
     limit: ?struct { field: u32, max: bool } = null,
@@ -210,11 +211,11 @@ pub const Gom = struct {
     /// An object of the program's class `k`, by its constructor.
     pub fn create(g: *Gom, k: u32) Error!Obj {
         var buf: [32]u8 = undefined;
-        var slots = [_]u32{0};
+        var slots = [_]u64{0};
         g.cx.txns.begin();
         defer g.cx.txns.end();
-        try g.call(std.fmt.bufPrintSentinel(&buf, "gom:new:{d}", .{k}, 0) catch unreachable, &slots);
-        return g.objects.get(slots[0]) orelse error.Stopped;
+        try g.call(std.fmt.bufPrint(&buf, "gom:new:{d}", .{k}) catch unreachable, &slots);
+        return g.objects.get(@truncate(slots[0])) orelse error.Stopped;
     }
 
     /// A field of `obj`'s, or of a class above.
@@ -293,30 +294,25 @@ pub const Gom = struct {
 
     /// Calls an export; its result is in `slots`. One that is stopped leaves
     /// the program as it was called in, but for what it wrote.
-    fn call(g: *Gom, name: [*:0]const u8, slots: []u32) error{Stopped}!void {
+    fn call(g: *Gom, name: []const u8, slots: []u64) error{Stopped}!void {
         const outer = current;
         current = g;
         defer current = outer;
-        const inst = c.wasm_runtime_get_module_inst(g.env);
-        const f = c.wasm_runtime_lookup_function(inst, name) orelse return error.Stopped;
-        var stack: c.wasm_global_inst_t = undefined;
-        const top: ?*u32 = if (c.wasm_runtime_get_export_global_inst(inst, "__stack_pointer", &stack)) @ptrCast(@alignCast(stack.global_data)) else null;
-        const was = if (top) |t| t.* else 0;
-        if (c.wasm_runtime_call_wasm(g.env, f, @intCast(slots.len), slots.ptr)) return;
-        if (top) |t| t.* = was;
+        const x = g.store orelse return error.Stopped;
+        const f = x.function(name, null) orelse return error.Stopped;
+        const top = "__stack_pointer";
+        const was = x.global(top);
+        if (x.call(f, slots)) return;
+        if (was) |w| x.setGlobal(top, w);
         return error.Stopped;
     }
 
     /// Ends the program, saying why.
     fn stop(g: *Gom, comptime why: []const u8, args: anytype) void {
-        const inst = c.wasm_runtime_get_module_inst(g.env);
-        // What stopped it first is the reason.
-        if (c.wasm_runtime_get_exception(inst) != null) return;
         var buf: [120]u8 = undefined;
-        var w: std.Io.Writer = .fixed(buf[0 .. buf.len - 1]);
+        var w: std.Io.Writer = .fixed(&buf);
         w.print(why, args) catch {};
-        buf[w.end] = 0;
-        c.wasm_runtime_set_exception(inst, @ptrCast(&buf));
+        g.store.?.fail(w.buffered());
     }
 
     fn failed(g: *Gom, f: *const Field, value: ?[]const u8, e: anyerror) void {
@@ -346,7 +342,7 @@ pub const Gom = struct {
     fn made(g: *Gom, slots: [*]u64) !void {
         if (g.deriving) |d| return g.stop("a $derived ({s}) makes no object of a class marked @reflect", .{g.fields[d.field].name});
         const address: u32 = @truncate(slots[0]);
-        var pin = [_]u32{address};
+        var pin = [_]u64{address};
         try g.call("__pin", &pin);
         try g.objects.ensureUnusedCapacity(g.gpa, 1);
         try g.addresses.ensureUnusedCapacity(g.gpa, 1);
@@ -375,11 +371,11 @@ pub const Gom = struct {
         var room: [most_bytes]u8 = undefined;
         // First: making the object may move what is read here.
         const v = inMm(k.of, bytes, &room);
-        var slots = [_]u32{ @intCast(v.len), k.class };
+        var slots = [_]u64{ v.len, k.class };
         g.call("__new", &slots) catch return null;
-        const to = c.wasm_runtime_addr_app_to_native(c.wasm_runtime_get_module_inst(g.env), slots[0]) orelse return null;
-        @memcpy(@as([*]u8, @ptrCast(to)), v);
-        return slots[0];
+        const address: u32 = @truncate(slots[0]);
+        @memcpy(g.store.?.at(address, @intCast(v.len)) orelse return null, v);
+        return address;
     }
 
     fn put(g: *Gom, slots: [*]u64, v: []const u8) void {
@@ -434,7 +430,7 @@ pub const Gom = struct {
             const n = try g.pins.getOrPutValue(g.gpa, new, 0);
             n.value_ptr.* += 1;
             if (n.value_ptr.* == 1) {
-                var slot = [_]u32{new};
+                var slot = [_]u64{new};
                 try g.call("__pin", &slot);
             }
         }
@@ -443,7 +439,7 @@ pub const Gom = struct {
             n.* -= 1;
             if (n.* == 0) {
                 _ = g.pins.remove(old);
-                var slot = [_]u32{old};
+                var slot = [_]u64{old};
                 try g.call("__unpin", &slot);
             }
         }
@@ -460,10 +456,10 @@ pub const Gom = struct {
         // A value this one read before may just have been stopped, brought up
         // to date ahead of it. Left standing, that would stop this one before
         // it read anything, and it would never be worked out again.
-        c.wasm_runtime_clear_exception(c.wasm_runtime_get_module_inst(g.env));
+        if (g.store) |x| x.reason.len = 0;
         var buf: [32]u8 = undefined;
-        var slot = [_]u32{g.addressOf(obj) orelse return error.Stopped};
-        try g.call(std.fmt.bufPrintSentinel(&buf, "gom:derive:{d}", .{f.number}, 0) catch unreachable, &slot);
+        var slot = [_]u64{g.addressOf(obj) orelse return error.Stopped};
+        try g.call(std.fmt.bufPrint(&buf, "gom:derive:{d}", .{f.number}) catch unreachable, &slot);
         if (!d.done) return error.Stopped;
     }
 };
@@ -549,14 +545,7 @@ fn unitOf(a: Allocator, u: *const castle.Unit) Error!units.Unit {
 
 // What the program imports
 
-pub fn register() bool {
-    return c.wasm_runtime_register_natives_raw("gom", &natives, natives.len);
-}
-pub fn unregister() void {
-    _ = c.wasm_runtime_unregister_natives("gom", &natives);
-}
-
-var natives = [_]c.NativeSymbol{
+pub const natives: wasmtime.Natives = .{ .module = "gom", .all = &.{
     native("made", made, "(ii)"),
     native("limit", limit, "(ii)"),
     native("get_i32", getter(.i32), "(ii)i"),
@@ -567,24 +556,14 @@ var natives = [_]c.NativeSymbol{
     native("set_i64", setter(.i64), "(iiI)"),
     native("set_f32", setter(.f32), "(iif)"),
     native("set_f64", setter(.f64), "(iiF)"),
-};
+} };
 
-const Env = c.wasm_exec_env_t;
-fn native(name: [*:0]const u8, comptime f: fn (*Gom, [*]u64) void, signature: [*:0]const u8) c.NativeSymbol {
-    return .{
-        .symbol = name,
-        .signature = signature,
-        .func_ptr = @ptrCast(@constCast(&struct {
-            fn call(env: Env, slots: [*]u64) callconv(.c) void {
-                const g = current orelse return c.wasm_runtime_set_exception(c.wasm_runtime_get_module_inst(env), "no gom4z here");
-                // While an instance starts, WAMR runs it in one of its own.
-                const outer = g.env;
-                g.env = env;
-                defer g.env = outer;
-                f(g, slots);
-            }
-        }.call)),
-    };
+fn native(name: []const u8, comptime f: fn (*Gom, [*]u64) void, signature: []const u8) wasmtime.Native {
+    return .{ .name = name, .signature = signature, .f = struct {
+        fn call(x: *Store, slots: [*]u64) void {
+            f(current orelse return x.fail("no gom4z here"), slots);
+        }
+    }.call };
 }
 
 fn made(g: *Gom, slots: [*]u64) void {
@@ -637,8 +616,8 @@ fn setter(comptime v: Val) fn (*Gom, [*]u64) void {
                 .object => g.put(slots, std.mem.asBytes(&slots[2])[0..4]),
                 .value => |k| {
                     var room: [most_bytes]u8 = undefined;
-                    const at = c.wasm_runtime_addr_app_to_native(c.wasm_runtime_get_module_inst(g.env), slots[2] & 0xffff_ffff) orelse return g.stop("no memory", .{});
-                    g.put(slots, inMm(k.of, @as([*]const u8, @ptrCast(at))[0..sizeOf(k.of)], &room));
+                    const at = g.store.?.at(@truncate(slots[2]), @intCast(sizeOf(k.of))) orelse return g.stop("no memory", .{});
+                    g.put(slots, inMm(k.of, at, &room));
                 },
                 // Little-endian, as Wasm is.
                 .number => |n| switch (n) {

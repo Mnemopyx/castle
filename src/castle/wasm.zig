@@ -366,9 +366,9 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
         for (types.keys()) |t| try s.appendSlice(a, t);
         try section(&o, a, 1, s.items);
     }
-    if (p.imports.len + hosts > 0) {
+    if (p.imports.len + hosts > 0 or p.memory_from_host) {
         s = .empty;
-        try uint(&s, a, p.imports.len + hosts);
+        try uint(&s, a, p.imports.len + hosts + @intFromBool(p.memory_from_host));
         for (p.imports, imported) |f, t| {
             try bytes(&s, a, f.from.module);
             try bytes(&s, a, f.from.name);
@@ -380,6 +380,11 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
             try bytes(&s, a, from.name);
             try s.appendSlice(a, &.{ 3, valType(g.type), @intFromBool(g.mutable) });
         };
+        if (p.memory_from_host) {
+            for (ir.Program.host_memory) |x| try bytes(&s, a, x);
+            try s.appendSlice(a, &.{ 2, 0 });
+            try uint(&s, a, p.pages);
+        }
         try section(&o, a, 2, s.items);
     }
     if (p.functions.len > 0) {
@@ -395,12 +400,12 @@ pub fn programBytes(a: Allocator, p: ir.Program) Allocator.Error![]const u8 {
         try uint(&s, a, p.table.len + 1);
         try section(&o, a, 4, s.items);
     }
-    s = .empty;
-    // One that is shared has a largest size, here all there can be.
-    try s.appendSlice(a, &.{ 1, if (p.shared) 3 else 0 });
-    try uint(&s, a, p.pages);
-    if (p.shared) try uint(&s, a, 1 << 16);
-    try section(&o, a, 5, s.items);
+    if (!p.memory_from_host) {
+        s = .empty;
+        try s.appendSlice(a, &.{ 1, 0 });
+        try uint(&s, a, p.pages);
+        try section(&o, a, 5, s.items);
+    }
     if (next > hosts) {
         s = .empty;
         try uint(&s, a, next - hosts);

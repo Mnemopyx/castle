@@ -324,6 +324,9 @@ pub const Body = struct {
 /// A module of its own, for `wasm.programBytes`: functions and globals are
 /// called by their places here.
 pub const Program = struct {
+    /// By what module and name it is imported.
+    pub const host_memory = [2][]const u8{ "castle", "memory" };
+
     /// Functions of the host's.
     imports: []const Host = &.{},
     functions: []const Function,
@@ -335,8 +338,8 @@ pub const Program = struct {
     start: ?u32 = null,
     /// Its size at first.
     pages: u32 = 0,
-    /// Its memory may be another module's too.
-    shared: bool = false,
+    /// Its memory is the host's (`host_memory`), not one of its own.
+    memory_from_host: bool = false,
     data: []const Data = &.{},
     /// What `call_indirect` calls by number, from 1 on.
     table: []const Callee = &.{},

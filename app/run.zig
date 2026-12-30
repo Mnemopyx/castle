@@ -3,10 +3,10 @@
 
 const std = @import("std");
 const castle = @import("castle");
-const castle_wamr = @import("castle_wamr");
+const castle_run = @import("castle_run");
 const files = @import("files.zig");
-const Running = castle_wamr.Running;
-const Gom = castle_wamr.gom.Gom;
+const Running = castle_run.Running;
+const Gom = castle_run.gom.Gom;
 
 pub const help =
     \\  castle run <file.ts> [name=value …]
@@ -47,7 +47,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8, out: *s
     var made = try castle.compile(gpa, text, .{ .name = file, .reader = folders.reader() });
     defer made.deinit();
     try made.tell(out);
-    const r = try Running.start(gpa, io, made.wasm orelse return false, made.gom, out) orelse return false;
+    const r = try Running.start(gpa, io, made.wasm orelse return false, made.gom, .{}, out) orelse return false;
     defer r.end();
     const chosen = blk: {
         var found: ?u32 = null;

@@ -1,9 +1,9 @@
 //! `castle`: AssemblyScript at a prompt, or a file of it compiled
 //! (`files.zig`). At the prompt each statement is compiled by Castle and
-//! run by WAMR when its last line is there.
+//! run when its last line is there.
 
 const std = @import("std");
-const Prompt = @import("castle_wamr").Prompt;
+const Prompt = @import("castle_run").Prompt;
 const line = @import("line");
 const folders = @import("folders.zig");
 const files = @import("files.zig");

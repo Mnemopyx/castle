@@ -1,6 +1,6 @@
 //! What `compile` refuses, and what it notes of the source. That the
 //! modules do what they should is tested where they can run
-//! (`wamr_test.zig`), and against asc by `zig build castle-asc`.
+//! (`run_test.zig`), and against asc by `zig build castle-asc`.
 
 const std = @import("std");
 const castle = @import("root.zig");

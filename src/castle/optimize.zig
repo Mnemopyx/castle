@@ -1,7 +1,7 @@
 //! A program made faster and smaller, doing what it did: small functions put
 //! in where they are called, then what is known, never used or never reached
-//! taken out. Meant for WAMR's Fast JIT, which does none of this itself; what
-//! it does do (registers, common operands) is left to it.
+//! taken out. Meant for a compiler of Wasm that puts no function in
+//! another; what it does do (registers, common operands) is left to it.
 //!
 //! `program` goes through the functions, those that are called before those
 //! that call them. Each goes through `rounds`: `Tidy` (peepholes, dead code,

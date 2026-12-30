@@ -1,18 +1,18 @@
 # Castle
 
-An AssemblyScript compiler in Zig: AssemblyScript in, WebAssembly out, with [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime) to run it. It needs neither Node nor asc, and does what asc 0.28.21 does. What it adds, for programs that ask for it, is called GravenScript for now (Mnemopyx, 2026-12-25): [below](#gravenscript). Beside the library there is `castle`: AssemblyScript at a prompt, a compiler for files, and a language server for editors.
+An AssemblyScript compiler in Zig: AssemblyScript in, WebAssembly out, with [Wasmtime](https://github.com/bytecodealliance/wasmtime) to run it (since 2026-12-30; before, WAMR). It needs neither Node nor asc, and does what asc 0.28.21 does. What it adds, for programs that ask for it, is called GravenScript for now (Mnemopyx, 2026-12-25): [below](#gravenscript). Beside the library there is `castle`: AssemblyScript at a prompt, a compiler for files, and a language server for editors.
 
 It began in [Graven](https://github.com/Mnemopyx/graven) (Mnemopyx, 2026-12-22), which compiles its sheets' formulas and its extensions with it, and has had a repository of its own since 2026-12-25. Design: https://claude.ai/artifact/MS5YoSxon1JS72eZUNxmtL.
 
 ```sh
-zig build -Doptimize=ReleaseSafe          # zig-out/bin/castle, and castle-compile (no prompt, no WAMR)
+zig build -Doptimize=ReleaseSafe          # zig-out/bin/castle, and castle-compile (no prompt, no Wasmtime)
 ./zig-out/bin/castle                      # asks for AssemblyScript
 ./zig-out/bin/castle file.ts -O -o file.wasm
 ./zig-out/bin/castle run file.ts          # runs it
 zig build test                            # silent: all passed
 ```
 
-Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_wamr` (runs what it makes: `run` a program, `Running` one that stays, `Prompt` a statement at a time), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history), `wamr` (WAMR's C interface).
+Zig 0.17.0. The modules a program may take: `castle` (the compiler), `castle_run` (runs what it makes: `run` a program, `Running` one that stays, `Prompt` a statement at a time), `assemblyscript` ([the parser](src/assemblyscript/README.md)), `line` (a line edited at a terminal, with history).
 
 ## The compiler
 
@@ -32,13 +32,14 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 | `objects.zig` | classes, strings and arrays as they lie in memory: constructors, literals, templates, functions as values, which method answers |
 | `stack.zig` | the stack in memory where the collector finds what functions hold |
 | `session.zig`, `show.zig` | a program written a statement at a time, and values as text |
-| `prompt.zig` | the same run by WAMR (in `castle_wamr`) |
-| `run.zig`, `env.zig` | a whole program run once, and what asc's library asks of its host (in `castle_wamr`) |
+| `prompt.zig` | the same run by Wasmtime (in `castle_run`) |
+| `runner.zig`, `wasmtime.zig` | formulas' engine, and what the rest and a host with Wasm of its own need of Wasmtime (in `castle_run`): [below](#running-wasm) |
+| `run.zig`, `env.zig` | a whole program run once, and what asc's library asks of its host (in `castle_run`) |
 | `analysis.zig` | what a source says about itself, for editors: its problems, what each name is, where it is used, what could be written |
 | `dispatch.zig` | several versions of a function or an operator, and which one a call means: [below](#versions-of-a-function) |
 | `units.zig` | units of numbers, `f64<mm>`: [below](#units) |
-| `crossing.zig`, `calls.zig` | the units of a module's functions, written into it, and calls with them (in `castle_wamr`) |
-| `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@reflect` compiled, what `"gom4z"` gives, and the host's half (in `castle_wamr`): [below](#reflect-classes) |
+| `crossing.zig`, `calls.zig` | the units of a module's functions, written into it, and calls with them (in `castle_run`) |
+| `gom.zig`, `gom4z.ts`, `gom_host.zig` | classes marked `@reflect` compiled, what `"gom4z"` gives, and the host's half (in `castle_run`): [below](#reflect-classes) |
 | `types.zig` | the types, and which goes where |
 | `flow.zig` | what is known at a place in a function: does it go on, what is assigned, what may have bits above a small type |
 | `fold.zig` | values known when compiling |
@@ -47,9 +48,9 @@ A language of your own can use its back half: it hands over a tree (`tree.zig`, 
 
 ## Optimized
 
-`Options.optimize` (`-O` at the command line) puts small functions, and larger ones called from one place, in where they are called, then takes out what is known, never used or never reached. It is for WAMR's Fast JIT, which does none of that; loops are left as they are. The module does what it did, the memory it leaves included: `zig build asc` runs every program both ways.
+`Options.optimize` (`-O` at the command line) puts small functions, and larger ones called from one place, in where they are called, then takes out what is known, never used or never reached. Wasmtime does little of that between functions; loops are left as they are. The module does what it did, the memory it leaves included: `zig build asc` runs every program both ways.
 
-On the seven small programs of the trial of 2026-12-22, in WAMR's Fast JIT (2026-12-25), it is as fast as asc's `-O`: 1.0 to about 4.5 times as fast as without. Their module is 16.8 KB (20.3 without, asc's 14.9).
+On the seven small programs of the trial of 2026-12-22, in WAMR's Fast JIT then (2026-12-25), it is as fast as asc's `-O`: 1.0 to about 4.5 times as fast as without. Their module is 16.8 KB (20.3 without, asc's 14.9).
 
 ## So far
 
@@ -83,7 +84,7 @@ A host that makes objects or keeps them needs `Options.export_runtime`: `__new`,
 
 ## At a prompt
 
-`castle` asks for AssemblyScript and runs each statement when its last line is there (`app/`; a program uses `Prompt` of `castle_wamr`):
+`castle` asks for AssemblyScript and runs each statement when its last line is there (`app/`; a program uses `Prompt` of `castle_run`):
 
 ```
 > let a = [1, 2]
@@ -94,7 +95,7 @@ A host that makes objects or keeps them needs `Options.export_runtime`: `__new`,
 [1, 2, 3]
 ```
 
-There is no interpreter of AssemblyScript: `Session` compiles each statement to a small module of its own, with copies of the earlier functions it uses. Variables are at places in memory, not Wasm globals, in the one memory that all the modules share, with all objects in it, collector's state included. WAMR shares it as between threads: its build has `WASM_ENABLE_SHARED_MEMORY`, each module declares its memory shared, and is made ready by a function that is WAMR's own, not in its API (`wasm_runtime_instantiate_internal`, 2.4.6: look again when its version changes), with the module that has the memory (`Session.memory`) as parent. WAMR leaves such a module's data unwritten, so `Prompt` writes it. A small statement takes about 2 ms in a release build (2026-12-25), however much is in memory.
+There is no interpreter of AssemblyScript: `Session` compiles each statement to a small module of its own, with copies of the earlier functions it uses. Variables are at places in memory, not Wasm globals, in the one memory that all the modules share, with all objects in it, collector's state included. It is the host's, and each module imports it (`Session.memory`); `Prompt` writes a module's data there. Statements are compiled by Winch, Wasmtime's compiler in one pass, since most run once: 1,000 small ones take about 4 s in a release build (2026-12-30), however much is in memory. Each stays loaded, some KB, until the prompt ends.
 
 - **A line** is edited with linenoise's keys and Up brings back the lines before, also of earlier runs (`src/line`; `castle --help` lists the keys). Each line of a longer statement is one of its own there. Ctrl+C gives up what is typed and the statement that is open.
 - **A value** is written as text, without the program's `toString`: `P { x: 3.0 }`.
@@ -142,6 +143,33 @@ Each open file is a program of its own with what it imports, as they are in the 
 
 The compiler does the work: `Program.study` makes it write down what each name stands for and go on past problems, into what the module does not use. asc's library stays parsed from one time to the next (`Shelf`): a small file takes about 1 ms, 22 without (2026-12-25, release build). `zig build damage` damages programs at random and asks about each: 11,000, made from asc's tests, without a crash.
 
+## Running Wasm
+
+`castle_run` runs everything on [Wasmtime](https://wasmtime.dev) 52.0.1, its released C library: a package for each target (Linux and macOS on x86-64 and ARM, Windows on x86-64), linked in whole. Only a Debug build on Linux finds it as a shared library, in the package, since Zig's own linker does not read the archive. `wasmtime.zig` is all that touches its interface, and any Wasm may be run with it, not only Castle's:
+
+```zig
+const Store = wasmtime.Store;
+fn twice(_: *Store, slots: [*]u64) void {
+    slots[0] *= 2;
+}
+
+const l: *wasmtime.Linker = try .init(gpa, .fast, &.{
+    .{ .module = "host", .all = &.{.{ .name = "twice", .signature = "(i)i", .f = twice }} },
+});
+var why: wasmtime.Why = .{};
+const m = wasmtime.Module.load(bytes, .fast, &why) orelse return refused(why.told());
+const x: *Store = try .init(gpa, l); // memory, an instance; one thread's at a time
+if (!x.instantiate(m)) return refused(x.why());
+var slots = [_]u64{21};
+if (!x.call(x.function("f", "(i)i").?, &slots)) return refused(x.why());
+```
+
+- **Two compilers:** `.fast` (Cranelift) for what runs often: formulas, programs, a host's modules. `.quick` (Winch) for what runs once, or must be there at once: 63 KB in 10 ms, not 65. They start no threads.
+- **A host's function** gets its arguments in 64-bit slots and gives its result in the first. `Store.at` checks an address of the program's; `Store.fail` stops the program with a reason, and the first reason given is the one told.
+- **`Store.stop`**, from any thread, ends what a store is running at its next turn of a loop or call; the program's other stores go on.
+- What traps (memory outside its own, dividing by zero, a stack too deep) stops the call with a reason, and the store may be called again.
+- A module Wasmtime cannot link, because the host lacks what it imports or has it with another signature, is not started, and the reason names it.
+
 ## GravenScript
 
 What Castle adds to AssemblyScript. The name is for now. All of it is asked for, by a mark that asc refuses or by importing from `"gom4z"`: a program that does neither means what it means to asc, and has nothing of this in its module. (Mnemopyx, 2026-12-22 and 2026-12-25; design: https://claude.ai/artifact/SB74SXMKEJoh5jbqkF9w6R.)
@@ -179,7 +207,7 @@ function twice<U>(x: f64<U>): f64<U> { return x + x; }  // in any unit
 - **What `+`, `*` and the others give** is said by versions of them in `gom4z.ts`. `Mul` and `Div` are compared by what they come to: an area by a length is a length.
 - `Length`, `Area`, `Volume` and `Angle` are names for `f64<mm>`, `f64<Mul<mm, mm>>`, … and `f64<deg>`. `hasUnit`, `sameKind`, `scaleOf` and `symbolOf` tell a function with type parameters what it was given.
 
-**Between a program and its host** (`castle_wamr`) a number crosses without its unit, which the module says once: a custom section, `castle.types`, has a line for each imported or exported function with units (`crossing.zig` has the form). `Running` reads it:
+**Between a program and its host** (`castle_run`) a number crosses without its unit, which the module says once: a custom section, `castle.types`, has a line for each imported or exported function with units (`crossing.zig` has the form). `Running` reads it:
 
 ```zig
 const area = try running.function("area", &.{});       // found by name: checked at each call
@@ -233,7 +261,7 @@ Plate
 - **The objects are [gom4z](https://github.com/Mnemopyx/gom4z)'s**, in the host's memory: its type table names their fields, its reactive layer follows them. A field is read and written by calls to the host's module `"gom"`; what else a program makes is in Wasm's memory as always. A class that extends one marked `@reflect` is marked too, and does not declare a field again.
 - **`$state(value)`** is what others follow. **`$prop(value, min, max)`** is state meant to be set from outside; its limits are the class's, the same for every object. **`$derived(expression)`** is worked out when it is read and something it read has changed, and is itself read-only. It cannot write state: told when compiling where it does so itself, when running where a function it calls does. A field with none of them is a plain one, which nothing follows.
 - **A value set from outside** keeps the unit it was given, and the program reads it in the field's: `width=3.5in` is 88.9 to it. One of another kind is refused.
-- **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_wamr`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.
+- **A host** compiles as always and is told of the classes in `Compiled.gom`. `castle_run`'s `Running` runs the program and keeps it; its `gom` makes objects (`create`), finds fields, sets and shows them. `gom.Gom` does this over a registry and reactive layer of the host's own.
 
 Not there: effects, `60 mm` for `60 * mm`, `"gom4z"` at the prompt, and letting go of an object before the program ends.
 

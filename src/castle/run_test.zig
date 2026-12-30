@@ -1,9 +1,9 @@
 //! AssemblyScript compiled and run.
 
 const std = @import("std");
-const c = @import("wamr");
 const castle = @import("castle");
-const wamr = @import("wamr.zig");
+const wasmtime = @import("wasmtime.zig");
+const Store = wasmtime.Store;
 
 /// The one other file there is.
 fn second(_: ?*anyopaque, a: std.mem.Allocator, path: []const u8) std.mem.Allocator.Error!?[]const u8 {
@@ -16,43 +16,58 @@ fn second(_: ?*anyopaque, a: std.mem.Allocator, path: []const u8) std.mem.Alloca
     );
 }
 
-/// `(x: i32, y: f64): i32`, called as `wamr.zig`'s own are.
-fn told(_: c.wasm_exec_env_t, slots: [*]u64) callconv(.c) void {
+/// `(x: i32, y: f64): i32`.
+fn told(_: *Store, slots: [*]u64) void {
     const x: i32 = @bitCast(@as(u32, @truncate(slots[0])));
     const y: f64 = @bitCast(slots[1]);
     slots[0] = @as(u32, @bitCast(x + @as(i32, @trunc(y * 10))));
 }
 
-/// Calls the export `f` with i32s, for an i32; null: it trapped.
-fn run(source: []const u8, args: []const i32) !?i32 {
+/// One that has run its start; `end` it.
+fn start(source: []const u8) !*Store {
     const gpa = std.testing.allocator;
     var made = try castle.compile(gpa, source, .{ .reader = .{ .read = second } });
     defer made.deinit();
     for (made.problems) |p| std.debug.print("{f}\n", .{p});
-    // WAMR writes in them.
-    const bytes = try gpa.dupe(u8, made.wasm orelse return error.Refused);
-    defer gpa.free(bytes);
-    try std.testing.expect(wamr.start());
-    defer c.wasm_runtime_destroy();
-    // WAMR keeps them.
-    const natives = struct {
-        var all = [_]c.NativeSymbol{.{ .symbol = "told", .func_ptr = @ptrCast(@constCast(&told)), .signature = "(iF)i" }};
-    };
-    try std.testing.expect(c.wasm_runtime_register_natives_raw("host", &natives.all, natives.all.len));
-    var why: [160]u8 = undefined;
-    const module = c.wasm_runtime_load(bytes.ptr, @intCast(bytes.len), &why, why.len) orelse {
-        std.debug.print("{s}\n", .{std.mem.sliceTo(&why, 0)});
+    var why: wasmtime.Why = .{};
+    const module = wasmtime.Module.load(made.wasm orelse return error.Refused, .fast, &why) orelse {
+        std.debug.print("{s}\n", .{why.told()});
         return error.NotLoaded;
     };
-    defer c.wasm_runtime_unload(module);
-    const inst = c.wasm_runtime_instantiate(module, 512 * 1024, 0, &why, why.len) orelse return error.NotStarted;
-    defer c.wasm_runtime_deinstantiate(inst);
-    const env = c.wasm_runtime_create_exec_env(inst, 512 * 1024) orelse return error.NotStarted;
-    defer c.wasm_runtime_destroy_exec_env(env);
-    var cells: [4]u32 = undefined;
-    for (args, cells[0..args.len]) |x, *cell| cell.* = @bitCast(x);
-    const f = c.wasm_runtime_lookup_function(inst, "f") orelse return error.NotExported;
-    return if (c.wasm_runtime_call_wasm(env, f, @intCast(args.len), &cells)) @bitCast(cells[0]) else null;
+    defer module.deinit();
+    const linker: *wasmtime.Linker = try .init(gpa, .fast, &.{
+        @import("env.zig").natives,
+        .{ .module = "host", .all = &.{.{ .name = "told", .signature = "(iF)i", .f = told }} },
+    });
+    errdefer linker.deinit();
+    const x: *Store = try .init(gpa, linker);
+    errdefer x.deinit();
+    if (x.instantiate(module)) return x;
+    std.debug.print("{s}\n", .{x.why()});
+    return error.NotStarted;
+}
+fn end(x: *Store) void {
+    const l = x.linker;
+    x.deinit();
+    l.deinit();
+}
+
+/// Calls the export `name` with i32s, for an i32; null: it trapped.
+fn call(x: *Store, name: []const u8, args: []const i32) !?i32 {
+    var slots: [4]u64 = undefined;
+    for (args, slots[0..args.len]) |a, *s| s.* = @as(u32, @bitCast(a));
+    const f = x.function(name, null) orelse return error.NotExported;
+    return if (x.call(f, slots[0..@max(1, args.len)])) @bitCast(@as(u32, @truncate(slots[0]))) else null;
+}
+
+fn run(source: []const u8, args: []const i32) !?i32 {
+    var out: std.Io.Writer.Discarding = .init(&.{});
+    const env = @import("env.zig");
+    var of: env.Call = .{ .io = std.testing.io, .out = &out.writer };
+    env.current = &of;
+    const x = try start(source);
+    defer end(x);
+    return call(x, "f", args);
 }
 
 fn expect(source: []const u8, args: []const i32, value: ?i32) !void {
@@ -169,38 +184,64 @@ test "memory is freed, but not what is still held" {
     try expect("function deep(s: string, n: i32): i32 { return n ? deep(s, n - 1) + 1 : s.length; } export function f(n: i32): i32 { return deep(`${n}`, n); }", &.{100000}, null);
 }
 
-test "stop: a loop without end is ended from another thread, and the module runs again" {
+test "stop: a loop without end is ended from another thread, another store goes on, and the first runs again" {
+    const source =
+        \\export function f(x: i32): i32 { while (x != 0) x = x | 1; return 7; }
+        \\export function bad(i: i32): i32 { return load<i32>(i); }
+    ;
+    const stores = [2]*Store{ try start(source), try start(source) };
+    defer for (stores) |x| end(x);
+    const Go = struct {
+        fn go(x: *Store, got: *?i32) void {
+            got.* = call(x, "f", &.{1}) catch 0;
+            _ = ended.fetchAdd(1, .release);
+        }
+        var ended: std.atomic.Value(u32) = .init(0);
+    };
+    var got: [2]?i32 = .{ 1, 1 };
+    var threads: [2]std.Thread = undefined;
+    for (&threads, stores, &got) |*t, x, *g| t.* = try std.Thread.spawn(.{}, Go.go, .{ x, g });
+    std.testing.io.sleep(.fromMilliseconds(30), .awake) catch {};
+    stores[0].stop();
+    threads[0].join();
+    std.testing.io.sleep(.fromMilliseconds(5), .awake) catch {};
+    const others = Go.ended.load(.acquire);
+    stores[1].stop();
+    threads[1].join();
+    try std.testing.expectEqual(null, got[0]);
+    try std.testing.expectEqualStrings("stopped", stores[0].why());
+    try std.testing.expectEqual(1, others); // the first alone
+    try std.testing.expectEqual(null, got[1]);
+
+    // Stopped before it runs: until it is cleared.
+    try std.testing.expectEqual(null, try call(stores[0], "f", &.{0}));
+    stores[0].clear();
+    try std.testing.expectEqual(7, try call(stores[0], "f", &.{0}));
+    try std.testing.expectEqual(null, try call(stores[0], "bad", &.{-8}));
+    try std.testing.expectEqualStrings("out of bounds memory access", stores[0].why());
+    try std.testing.expectEqual(7, try call(stores[0], "f", &.{0}));
+}
+
+test "what a module imports, and what of it is missing" {
     const gpa = std.testing.allocator;
-    var made = try castle.compile(gpa, "export function f(x: i32): i32 { while (x != 0) x = x | 1; return 7; }", .{});
+    var made = try castle.compile(gpa, "@external(\"host\", \"none\") declare function none(x: i32): void; export function f(x: i32): void { none(x); }", .{});
     defer made.deinit();
-    try std.testing.expect(wamr.start());
-    defer c.wasm_runtime_destroy();
-    for ([_]c.RunningMode{ wamr.mode(), c.Mode_Interp }) |mode| {
-        // WAMR writes in them.
-        const bytes = try gpa.dupe(u8, made.wasm orelse return error.Refused);
-        defer gpa.free(bytes);
-        var why: [160]u8 = undefined;
-        const module = c.wasm_runtime_load(bytes.ptr, @intCast(bytes.len), &why, why.len) orelse return error.NotLoaded;
-        defer c.wasm_runtime_unload(module);
-        const inst = c.wasm_runtime_instantiate(module, 64 * 1024, 0, &why, why.len) orelse return error.NotStarted;
-        defer c.wasm_runtime_deinstantiate(inst);
-        try std.testing.expect(c.wasm_runtime_set_running_mode(inst, mode));
-        const env = c.wasm_runtime_create_exec_env(inst, 64 * 1024) orelse return error.NotStarted;
-        defer c.wasm_runtime_destroy_exec_env(env);
-        const f = c.wasm_runtime_lookup_function(inst, "f") orelse return error.NotExported;
-        const other = try std.Thread.spawn(.{}, struct {
-            fn later(i: c.wasm_module_inst_t) void {
-                std.testing.io.sleep(.fromMilliseconds(30), .awake) catch {};
-                wamr.stop(i);
-            }
-        }.later, .{inst});
-        var cells = [_]u32{1};
-        const ended = c.wasm_runtime_call_wasm(env, f, 1, &cells);
-        other.join();
-        try std.testing.expect(!ended);
-        c.wasm_runtime_clear_exception(inst);
-        cells = .{0};
-        try std.testing.expect(c.wasm_runtime_call_wasm(env, f, 1, &cells));
-        try std.testing.expectEqual(7, cells[0]);
-    }
+    var why: wasmtime.Why = .{};
+    const module = wasmtime.Module.load(made.wasm.?, .fast, &why).?;
+    defer module.deinit();
+    var all: wasmtime.Imports = .of(made.wasm.?);
+    const x_ = all.next().?;
+    try std.testing.expectEqualStrings("host", x_.module);
+    try std.testing.expectEqualStrings("none", x_.name);
+    try std.testing.expectEqual(null, all.next());
+    try std.testing.expect(wasmtime.validate(made.wasm.?, &why));
+    try std.testing.expect(!wasmtime.validate(made.wasm.?[0 .. made.wasm.?.len - 1], &why));
+    const linker: *wasmtime.Linker = try .init(gpa, .fast, &.{});
+    defer linker.deinit();
+    const x: *Store = try .init(gpa, linker);
+    defer x.deinit();
+    try std.testing.expect(!x.instantiate(module));
+    try std.testing.expectEqualStrings("unknown import: `host::none` has not been defined", x.why());
+    try std.testing.expect(wasmtime.Module.load("no module", .fast, &why) == null);
+    try std.testing.expect(why.told().len > 0);
 }

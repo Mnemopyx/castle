@@ -1,12 +1,12 @@
 //! Calls between a host and a program, with units.
 
 const std = @import("std");
-const c = @import("wamr");
 const castle = @import("castle");
 const units = @import("gom4z").units;
-const wamr = @import("wamr.zig");
+const wasmtime = @import("wasmtime.zig");
 const calls = @import("calls.zig");
 const Running = @import("run.zig").Running;
+const Options = @import("run.zig").Options;
 const Number = units.Number;
 const Mm = Number(f64, "mm");
 const Mm2 = Number(f64, "mm²");
@@ -24,13 +24,13 @@ const Program = struct {
     out: std.Io.Writer.Allocating,
     r: ?*Running,
 
-    fn start(source: []const u8, given: []const calls.Given) !*Program {
+    fn start(source: []const u8, options: Options) !*Program {
         const p = try gpa.create(Program);
         p.* = .{ .made = try castle.compile(gpa, source, .{ .optimize = true }), .out = .init(gpa), .r = null };
         errdefer p.end();
         try p.made.tell(&p.out.writer);
         try std.testing.expectEqualStrings("", p.out.written());
-        p.r = try Running.startWith(gpa, std.testing.io, p.made.wasm.?, p.made.gom, given, &p.out.writer);
+        p.r = try Running.start(gpa, std.testing.io, p.made.wasm.?, p.made.gom, options, &p.out.writer);
         return p;
     }
     fn end(p: *Program) void {
@@ -54,7 +54,7 @@ test "calls: units across them" {
         \\@multi export function size(w: f64<mm>): f64<mm> { return 2 * w; }
         \\@multi export function size(w: f64<inch>): f64<inch> { return 3 * w; }
         \\@multi export function size(w: f64): f64 { return 4 * w; }
-    , &.{});
+    , .{});
     defer p.end();
     const r = p.r.?;
 
@@ -107,15 +107,11 @@ test "calls: units across them" {
 
 test "calls: what the host gives must be what the program takes it for" {
     const host = struct {
-        fn grain(_: c.wasm_exec_env_t, slots: [*c]u64) callconv(.c) void {
+        fn grain(_: *wasmtime.Store, slots: [*]u64) void {
             slots[0] = @bitCast(@as(f64, 0.5));
         }
-        var all = [_]c.NativeSymbol{.{ .symbol = "grain", .func_ptr = @ptrCast(@constCast(&grain)), .signature = "()F", .attachment = null }};
+        const natives: wasmtime.Natives = .{ .module = "host", .all = &.{.{ .name = "grain", .signature = "()F", .f = grain }} };
     };
-    try std.testing.expect(wamr.start());
-    defer c.wasm_runtime_destroy();
-    try std.testing.expect(c.wasm_runtime_register_natives_raw("host", &host.all, host.all.len));
-    defer _ = c.wasm_runtime_unregister_natives("host", &host.all);
     const source =
         \\import { mm } from "gom4z";
         \\@external("host", "grain") declare function grain(): f64<mm>;
@@ -124,19 +120,19 @@ test "calls: what the host gives must be what the program takes it for" {
     const in_mm: calls.Given = .{ .module = "host", .name = "grain", .signature = try .of(fn () Mm) };
     const in_inches: calls.Given = .{ .module = "host", .name = "grain", .signature = try .of(fn () In) };
     {
-        const p = try Program.start(source, &.{in_mm});
+        const p = try Program.start(source, .{ .natives = &.{host.natives}, .given = &.{in_mm} });
         defer p.end();
         try expectQuantity(2.5, units.mm, try (try p.r.?.function("wide", &.{})).call(&.{.of(2, units.mm)}, .exact));
     }
     {
-        const p = try Program.start(source, &.{in_inches});
+        const p = try Program.start(source, .{ .natives = &.{host.natives}, .given = &.{in_inches} });
         defer p.end();
         try std.testing.expect(p.r == null);
         try std.testing.expectEqualStrings("Not run: it takes host.grain to be (): f64<mm>, and it is (): f64<in>\n", p.out.written());
     }
     // Who does not name units has none to do with.
     {
-        const p = try Program.start("@external(\"host\", \"grain\") declare function grain(): f64; export function f(): f64 { return grain(); }", &.{in_inches});
+        const p = try Program.start("@external(\"host\", \"grain\") declare function grain(): f64; export function f(): f64 { return grain(); }", .{ .natives = &.{host.natives}, .given = &.{in_inches} });
         defer p.end();
         try std.testing.expectEqual(0.5, try (try p.r.?.typed(fn () f64, "f")).call(.{}));
         try std.testing.expect(std.mem.indexOf(u8, p.made.wasm.?, castle.types_section) == null);

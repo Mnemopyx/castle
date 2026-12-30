@@ -1,6 +1,6 @@
 # Castle: notes for working sessions
 
-An AssemblyScript compiler in Zig, its runner over WAMR, a prompt and a language server. [README.md](README.md) has what is in, what is not, and how it is checked. Graven and zparades depend on it by commit; it imports nothing of theirs.
+An AssemblyScript compiler in Zig, its runner over Wasmtime, a prompt and a language server. [README.md](README.md) has what is in, what is not, and how it is checked. Graven and zparades depend on it by commit; it imports nothing of theirs.
 
 ## Working with Mnemopyx
 

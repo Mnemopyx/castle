@@ -35,9 +35,8 @@ const Error = Allocator.Error;
 
 /// What is to be run, on the session's memory.
 pub const Module = struct {
-    /// It exports `run`, which does what the statement says. Its memory is
-    /// declared shared: it is to get `Session.memory`'s. Valid until the
-    /// next `add`.
+    /// It exports `run`, which does what the statement says. It imports
+    /// `Session.memory`. Valid until the next `add`.
     wasm: []const u8,
     /// To be written into the memory before `run` is called: a module that
     /// gets its memory from another does not do so itself.
@@ -70,15 +69,9 @@ pub const Session = struct {
     /// The last statement's value is here, for whoever shows it.
     const value_at = 8;
 
-    /// The module that has the session's memory, made ready before the first
-    /// statement and there to its end. Its function, which nobody calls,
-    /// says that the memory may grow: WAMR would hold it to its first size.
-    pub const memory = wasm.header ++ [_]u8{
-        1, 5, 1, 0x60, 0, 1, 0x7f, // a function's type: () -> i32
-        3, 2, 1, 0,
-        5, 6, 1, 3, heap >> 16, 0x80, 0x80, 4, // shared, at most 65,536 pages
-        10, 8, 1, 6, 0, 0x41, 0, 0x40, 0, 0x0b, // memory.grow(0)
-    };
+    /// The memory all statements import, module and name: the host's own,
+    /// of `heap` bytes at first, with room to grow to all there can be.
+    pub const memory = ir.Program.host_memory;
 
     pub const Added = union(enum) {
         /// Valid until the next `add`.
@@ -376,7 +369,7 @@ const Made = struct {
             .exports = &.{.{ .name = "run", .what = .{ .func = s.run } }},
             .table = c.table,
             .pages = Session.heap >> 16,
-            .shared = true,
+            .memory_from_host = true,
         });
     }
 };
