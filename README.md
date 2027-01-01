@@ -82,7 +82,7 @@ Objects are where asc puts them, headers, type numbers and all, so what reads a 
 
 A host that makes objects or keeps them needs `Options.export_runtime`: `__new`, `__pin`, `__unpin`, `__collect` and `__rtti_base` are exported.
 
-"Not implemented" at its place: SIMD (`v128`), threads (`atomic`), references of the host's (`externref`). asc's warnings are not given.
+"Not implemented" at its place: SIMD (`v128`), threads (`atomic`), references of the host's (`externref`). asc's warnings are not given. Planned, but not soon: SIMD, as asc has it (Mnemopyx, 2027-01-01).
 
 ## At a prompt
 
